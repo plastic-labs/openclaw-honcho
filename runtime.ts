@@ -117,8 +117,9 @@ function findSnippetLineRange(transcript: string, snippet: string): { startLine:
  */
 export async function getHonchoMemorySearchManager(
   state: PluginState,
-  params: { agentId?: string; sessionKey?: string } = {}
+  params: { agentId?: string; sessionKey?: string; openclawSessionKey?: string } = {}
 ) {
+  state = state.getAgentContext(params.agentId, params.openclawSessionKey ?? (params.sessionKey?.startsWith("agent:") ? params.sessionKey : undefined));
   const { agentId = state.resolveDefaultAgentId(), sessionKey: activeSessionKey } = params;
 
   await state.ensureInitialized();

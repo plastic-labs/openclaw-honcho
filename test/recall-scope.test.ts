@@ -17,6 +17,7 @@ function mkState(recall: Record<string, unknown>) {
   const agentPeer = { id: "agent-main", chat: vi.fn(async () => "answer") };
   const peer = { id: "owner" };
   const state = {
+    getAgentContext: () => state,
     cfg: honchoConfigSchema.parse({ baseUrl: "http://x", recall }),
     honcho: { session: vi.fn(async () => session) },
     ensureInitialized: vi.fn(async () => undefined),

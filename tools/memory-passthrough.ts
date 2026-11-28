@@ -109,7 +109,8 @@ export function registerMemoryPassthrough(api: OpenClawPluginApi, state: PluginS
 
         try {
           const { manager } = await getHonchoMemorySearchManager(state, {
-            agentId: ctx.agentId,
+            agentId: ctx.agentId ?? /^agent:([^:]+):/.exec(ctx.sessionKey ?? "")?.[1],
+            openclawSessionKey: ctx.sessionKey,
             sessionKey: honchoSessionKey,
           });
           const results = await manager.search(query, {
@@ -151,7 +152,8 @@ export function registerMemoryPassthrough(api: OpenClawPluginApi, state: PluginS
 
         try {
           const { manager } = await getHonchoMemorySearchManager(state, {
-            agentId: ctx.agentId,
+            agentId: ctx.agentId ?? /^agent:([^:]+):/.exec(ctx.sessionKey ?? "")?.[1],
+            openclawSessionKey: ctx.sessionKey,
             sessionKey: honchoSessionKey,
           });
           const result = await manager.readFile({

@@ -4,7 +4,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
 import { buildSessionKey } from "../helpers.js";
 
-export function registerContextTool(api: OpenClawPluginApi, state: PluginState): void {
+export function registerContextTool(api: OpenClawPluginApi, rootState: PluginState): void {
   api.registerTool(
     (toolCtx) => ({
       name: "honcho_context",
@@ -24,6 +24,7 @@ export function registerContextTool(api: OpenClawPluginApi, state: PluginState):
         { additionalProperties: false }
       ),
       async execute(_toolCallId, params) {
+        const state = rootState.getAgentContext(toolCtx.agentId, toolCtx.sessionKey);
         const { detail = "card" } = params as { detail?: "card" | "full" };
 
         await state.ensureInitialized();

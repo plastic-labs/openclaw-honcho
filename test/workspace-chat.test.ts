@@ -4,9 +4,9 @@ import type { PluginState } from "../state.js";
 
 function setup(answer: string | null) {
   const chat = vi.fn(async () => answer);
-  const state = { ensureInitialized: vi.fn(async () => undefined), honcho: { chat } } as unknown as PluginState;
+  const state = { getAgentContext: () => state, ensureInitialized: vi.fn(async () => undefined), honcho: { chat } } as unknown as PluginState;
   let tool: any;
-  registerWorkspaceChatTool({ registerTool: (factory: () => unknown) => { tool = factory(); } } as never, state);
+  registerWorkspaceChatTool({ registerTool: (factory: (ctx: unknown) => unknown) => { tool = factory({ agentId: "main" }); } } as never, state);
   return { tool: tool as { execute: (id: string, params: Record<string, unknown>) => Promise<any> }, chat };
 }
 

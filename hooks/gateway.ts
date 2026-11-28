@@ -96,6 +96,7 @@ export function registerGatewayHook(api: OpenClawPluginApi, state: PluginState):
 
     api.logger.info("Initializing Honcho memory...");
     try {
+      state = state.getAgentContext(state.resolveDefaultAgentId());
       await state.ensureInitialized();
       const { filePath, peers } = state.peersPersister;
       api.logger.info(

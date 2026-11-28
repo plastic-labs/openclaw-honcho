@@ -4,7 +4,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
 import { buildSessionKey } from "../helpers.js";
 
-export function registerSearchTool(api: OpenClawPluginApi, state: PluginState): void {
+export function registerSearchTool(api: OpenClawPluginApi, rootState: PluginState): void {
   api.registerTool(
     (toolCtx) => ({
       name: "honcho_search_conclusions",
@@ -34,6 +34,7 @@ export function registerSearchTool(api: OpenClawPluginApi, state: PluginState): 
         { additionalProperties: false }
       ),
       async execute(_toolCallId, params) {
+        const state = rootState.getAgentContext(toolCtx.agentId, toolCtx.sessionKey);
         const { query, topK, maxDistance } = params as {
           query: string;
           topK?: number;

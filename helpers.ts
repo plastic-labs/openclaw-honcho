@@ -87,7 +87,8 @@ export function extractProvider(sessionKey: string): string | null {
  * `ctx.messageProvider` is intentionally not an input — that field is unstable
  * (missing → "unknown") and lives in session metadata instead.
  *
- * When `ctx.agentId` is undefined, callers should pass `resolveDefaultAgentId`
+ * When `ctx.agentId` is undefined, a canonical session key supplies its agent.
+ * For noncanonical keys, callers should pass `resolveDefaultAgentId`
  * (typically `state.resolveDefaultAgentId`) so the id matches the agent id used
  * by `flushMessages` / `before_prompt_build`. Without a resolver we fall back
  * to "main", which only matches workspaces with no configured default agent.
@@ -98,7 +99,7 @@ export function buildSessionKey(
 ): string {
   const normalized = normalizeSessionKey(ctx?.sessionKey);
   const sessionClass = classifySession(normalized);
-  const agentId = (ctx?.agentId ?? resolveDefaultAgentId?.() ?? "main").toLowerCase();
+  const agentId = (ctx?.agentId ?? /^agent:([^:]+):/.exec(normalized)?.[1] ?? resolveDefaultAgentId?.() ?? "main").toLowerCase();
   const provider = extractProvider(normalized);
   // Cron/subagent keys put the session class itself in the provider slot
   // (`agent:<id>:cron:...`, `agent:<id>:subagent:...`); including it would

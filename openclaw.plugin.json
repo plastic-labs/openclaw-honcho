@@ -116,6 +116,66 @@
         "type": "boolean",
         "default": false,
         "description": "Register honcho_workspace_chat, which answers questions from every participant's memory in the workspace. Off by default: any participant who can reach the agent can ask it."
+      },
+      "agents": {
+        "type": "object",
+        "description": "Per-agent configuration overrides, keyed by OpenClaw agent id; missing fields inherit global config.",
+        "propertyNames": {
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "workspaceId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+            },
+            "apiKey": {
+              "type": "string",
+              "description": "Honcho API key (falls back to HONCHO_API_KEY, then apiKey in ~/.honcho/config.json)"
+            },
+            "baseUrl": {
+              "type": "string"
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "HTTP timeout in milliseconds for Honcho SDK requests. Useful for slower self-hosted local models."
+            },
+            "noisePatterns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Additional substring patterns to skip messages. Built-in defaults (HEARTBEAT_OK, cron reminders, etc.) always apply."
+            },
+            "disableDefaultNoisePatterns": {
+              "type": "boolean",
+              "description": "When true, built-in noise patterns are not applied — only noisePatterns entries are used."
+            },
+            "ownerObserveOthers": {
+              "type": "boolean",
+              "description": "Whether the owner peer observes agent messages. When true, Honcho models the user's awareness of assistant responses."
+            },
+            "crossSessionSearch": {
+              "type": "boolean",
+              "description": "Default scope for Honcho's legacy memory_search alias when enableMemoryCompatibilityTools is enabled. It does not affect memory-core's canonical memory_search tool."
+            },
+            "agentPeerId": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]{1,100}$",
+              "description": "Honcho AI peer id for this agent."
+            }
+          }
+        }
+      },
+      "agentPeerId": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[a-zA-Z0-9_-]{1,100}$",
+        "description": "Honcho AI peer id for this agent."
       }
     }
   },

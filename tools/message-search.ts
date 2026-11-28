@@ -5,7 +5,7 @@ import type { Message } from "@honcho-ai/sdk";
 import type { PluginState } from "../state.js";
 import { buildSessionKey } from "../helpers.js";
 
-export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginState): void {
+export function registerMessageSearchTool(api: OpenClawPluginApi, rootState: PluginState): void {
   api.registerTool(
     (toolCtx) => ({
       name: "honcho_search_messages",
@@ -52,6 +52,7 @@ export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginS
         { additionalProperties: false }
       ),
       async execute(_toolCallId, params) {
+        const state = rootState.getAgentContext(toolCtx.agentId, toolCtx.sessionKey);
         const {
           query,
           from = "all",

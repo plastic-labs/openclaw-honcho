@@ -91,6 +91,10 @@ Run `openclaw honcho setup` to configure interactively, or set values directly i
 | `enableMemoryCompatibilityTools` | `boolean` | `false`            | Register legacy Honcho-backed `memory_search` and `memory_get` aliases for older OpenClaw hosts. Leave disabled on modern OpenClaw: memory-core owns these canonical names, and enabling aliases creates a tool-name conflict. |
 | `recall` | `object` | see below | How far each recall path may reach. See [Recall Boundaries](#recall-boundaries). |
 
+### Per-agent workspaces
+
+Set `agents.<agentId>.workspaceId` in the plugin config to keep agents in separate Honcho memory universes. Missing fields inherit global config; `agents.<agentId>.agentPeerId` optionally reuses an existing AI peer. See [per-agent configuration](docs/agent-configuration.md) for the config shape, supported overrides and fail-closed routing.
+
 ### Self-Hosted / Local Honcho
 
 Run `openclaw honcho setup`, enter a blank API key, and set the Base URL to your instance (e.g., `http://localhost:8000`).
@@ -179,8 +183,8 @@ Honcho handles all reasoning and synthesis in the cloud.
 
 OpenClaw uses a multi-agent architecture where a primary agent can spawn **subagents** to handle specialized tasks. The Honcho plugin is fully aware of this hierarchy:
 
-- **Automatic Subagent Detection** — When OpenClaw spawns a subagent, the plugin parses the trusted requester session key from the `subagent_spawned` hook to track the parent→child relationship. Each subagent session records its `parentPeerId` in metadata.
-- **Parent Observer Peer** — The spawning agent is added as a silent observer in the subagent's Honcho session (`observeMe: false, observeOthers: true`). This gives Honcho visibility into the full agent tree — the parent can see what its subagents are doing without its own messages being attributed to the subagent session.
+- **Automatic Subagent Detection** — When OpenClaw spawns a subagent, the plugin parses the trusted requester session key from the `subagent_spawned` hook to track the parent→child relationship. Subagent sessions record `parentPeerId` when the parent shares their Honcho destination.
+- **Parent Observer Peer** — When both agents share a Honcho destination, the spawning agent is added as a silent observer in the subagent's Honcho session (`observeMe: false, observeOthers: true`). This gives Honcho visibility into the full agent tree — the parent can see what its subagents are doing without its own messages being attributed to the subagent session.
 
 ## Workspace Files
 
@@ -264,7 +268,7 @@ some of their calls and quietly skips others, they are left alone.
 
 These settings tune relevance, not tenancy. If one agent serves several clients,
 accounts or teams whose memory must not mix, **give them separate workspaces** —
-`workspaceId` is per plugin entry — or put each tenant's sessions in their own
+use `agents.<agentId>.workspaceId` for per-agent isolation — or put each tenant's sessions in their own
 Honcho scope and point `scopeName` at it. Narrowing recall inside a shared
 workspace limits what any one turn retrieves, but the memory is still derived and
 stored together.

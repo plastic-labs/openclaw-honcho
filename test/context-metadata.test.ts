@@ -14,6 +14,7 @@ describe("context hook preserves session metadata", () => {
     };
     const peer = { id: "owner" };
     const state = {
+      getAgentContext: () => state,
       cfg: { noisePatterns: [], peerName: "owner", ownerObserveOthers: false, crossSessionSearch: true, workspaceId: "w", baseUrl: "b", recall: { automatic: "workspace", ask: "workspace" } },
       honcho: {
         session: vi.fn(async (_k: string, opts?: { metadata?: Meta }) => {
@@ -42,6 +43,7 @@ describe("context hook preserves session metadata", () => {
 
   it("does not open a session for a cron run", async () => {
     const state = {
+      getAgentContext: () => state,
       cfg: { captureSystemRuns: false, recall: { automatic: "workspace", ask: "workspace" } },
       honcho: { session: vi.fn() },
       turnProvenance: new Map(),

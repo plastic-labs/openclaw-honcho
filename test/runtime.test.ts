@@ -117,6 +117,7 @@ function createState(baseUrl = "https://api.honcho.dev", { crossSessionSearch = 
   };
 
   const state = {
+    getAgentContext: () => state,
     cfg: {
       workspaceId: "openclaw",
       baseUrl,

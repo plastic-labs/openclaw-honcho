@@ -26,6 +26,8 @@ async function fireGatewayStart(config: Record<string, unknown>) {
     },
   };
   const state = {
+    getAgentContext: () => state,
+    resolveDefaultAgentId: () => "main",
     ensureInitialized: vi.fn(async () => {}),
     peersPersister: { filePath: "/dev/null", peers: {} },
     cfg: { baseUrl: "https://api.honcho.dev" },
