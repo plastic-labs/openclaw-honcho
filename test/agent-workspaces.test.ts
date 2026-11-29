@@ -30,6 +30,7 @@ vi.mock("../honcho-client.js", () => ({
     });
     const peers = new Map<string, any>();
     const session = {
+      id: "synthetic-session",
       getMetadata: record("session-metadata", {}), setMetadata: record("session-write", undefined),
       addPeers: record("add-peers", undefined), addMessages: record("capture", undefined),
       context: record("context", { peerCard: [ws], peerRepresentation: ws, messages: [] }),
@@ -45,7 +46,7 @@ vi.mock("../honcho-client.js", () => ({
           id, message: (content: string) => ({ peerId: id, content }),
           getMetadata: record("peer-metadata", {}), setMetadata: record("peer-write", undefined),
           card: record("card", [ws]), representation: record("representation", ws),
-          chat: record("ask", ws), search: record("peer-search", []),
+          chat: record("ask", ws), search: record("peer-search", []), sessions: record("member-sessions", [session]),
         });
         return peers.get(id);
       }),
@@ -212,7 +213,7 @@ it("keeps both plugin manifest override schemas identical and free of inheritanc
   const schemas = ["openclaw.plugin.json", "clawdbot.plugin.json"].map((file) => JSON.parse(readFileSync(file, "utf8")).configSchema.properties.agents);
   expect(schemas[0]).toEqual(schemas[1]);
   expect(schemas[0].additionalProperties.additionalProperties).toBe(false);
-  expect(Object.keys(schemas[0].additionalProperties.properties).sort()).toEqual(["workspaceId", "apiKey", "baseUrl", "timeoutMs", "noisePatterns", "disableDefaultNoisePatterns", "ownerObserveOthers", "crossSessionSearch", "agentPeerId"].sort());
+  expect(Object.keys(schemas[0].additionalProperties.properties).sort()).toEqual(["workspaceId", "apiKey", "baseUrl", "timeoutMs", "noisePatterns", "disableDefaultNoisePatterns", "ownerObserveOthers", "crossSessionSearch", "agentPeerId", "toolScope"].sort());
   expect(JSON.stringify(schemas[0])).not.toContain('"default":');
 });
 

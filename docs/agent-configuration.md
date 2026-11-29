@@ -47,3 +47,5 @@ agent files and each agent's USER.md to that agent's destination; manually enter
 files use the default agent. Upload manifests include destination and peer id.
 Review detected paths before consenting to upload; shared filesystem roots are
 not an access-control boundary. No setup or migration is needed for fresh capture.
+
+Explicit context, conclusion and message-search tools now default to `toolScope: "observer"`. Set `toolScope: "workspace"` only to opt into the old global behaviour. `requireAgentMapping: true` disables workspace inheritance for agents without an explicit mapping.

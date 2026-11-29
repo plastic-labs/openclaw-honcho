@@ -10,7 +10,7 @@ export function registerContextTool(api: OpenClawPluginApi, rootState: PluginSta
       name: "honcho_context",
       label: "Get User Context",
       description:
-        "Retrieve stored knowledge about the user across all sessions. Use 'card' for a quick key-facts list, 'full' for the complete representation.",
+        "Retrieve this agent’s observed knowledge about the user. Use 'card' for a quick key-facts list, 'full' for the complete representation.",
       parameters: Type.Object(
         {
           detail: Type.Optional(
@@ -33,8 +33,11 @@ export function registerContextTool(api: OpenClawPluginApi, rootState: PluginSta
           buildSessionKey({ sessionKey: toolCtx.sessionKey, agentId: toolCtx.agentId }),
         );
 
+        const observerScoped = state.cfg.toolScope !== "workspace";
+        const reader = observerScoped ? await state.getAgentPeer(toolCtx.agentId) : participantPeer;
+
         if (detail === "card") {
-          const card = await participantPeer.card().catch((err) => {
+          const card = await reader.card(observerScoped ? participantPeer : undefined).catch((err) => {
             // Only treat NotFoundError as empty; re-throw others or log
             if (err?.name === "NotFoundError") return null;
             // Optionally log unexpected errors for debugging
@@ -66,7 +69,8 @@ export function registerContextTool(api: OpenClawPluginApi, rootState: PluginSta
         }
 
         // detail === "full"
-        const representation = await participantPeer.representation({
+        const representation = await reader.representation({
+          ...(observerScoped ? { target: participantPeer } : {}),
           includeMostFrequent: true,
         });
 

@@ -258,11 +258,14 @@ is a partial one.
 A path set to `scope` with a missing or blank `scopeName` falls back to `session`
 rather than silently widening.
 
-The explicitly invoked tools (`honcho_context`, `honcho_search_conclusions`,
-`honcho_search_messages`) are always workspace-wide. They cannot be bounded
-uniformly on the current SDK surface — `peer.card()` takes no scoping and
-`peer.search()` takes only filters — so rather than ship a setting that applies to
-some of their calls and quietly skips others, they are left alone.
+The explicitly invoked tools default to `toolScope: "observer"`:
+- `honcho_context` reads the calling agent's card/representation **of the current participant**, not the participant's global representation.
+- `honcho_search_conclusions` searches that same observer/target representation.
+- `honcho_search_messages` enumerates the calling agent peer's member sessions (including membership pagination) and searches only those sessions. It also verifies every returned message's session id and applies the sender filter. An empty membership returns no results; errors never broaden to workspace search.
+
+Set `toolScope: "workspace"` globally or in an agent override to explicitly restore the former global-participant representation/card and workspace message-search behaviour. Tools stay registered in either mode. Observer message search visits recent member sessions first and stops at the requested combined result limit; it does not promise a workspace-global relevance ranking. Global workspace chat remains a separate explicit `enableWorkspaceChat` opt-in.
+
+Set `requireAgentMapping: true` to require an explicit `agents.<id>.workspaceId` for every caller. An absent mapping is an error rather than a fallback to the global workspace. This setting is recommended for a Gateway serving independent people.
 
 ### Keeping tenants apart
 

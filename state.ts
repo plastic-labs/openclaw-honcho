@@ -91,11 +91,11 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
 
   function getAgentContext(agentId?: string, sessionKey?: string): PluginState {
     const sessionAgent = /^agent:([^:]+):/.exec(sessionKey ?? "")?.[1];
-    const id = (agentId ?? sessionAgent ?? (baseConfig.agents ? undefined : root.resolveDefaultAgentId()))?.toLowerCase().trim();
+    const id = (agentId ?? sessionAgent ?? (baseConfig.agents || baseConfig.requireAgentMapping ? undefined : root.resolveDefaultAgentId()))?.toLowerCase().trim();
     if (!id || !/^[a-z0-9_-]+$/.test(id) || (sessionAgent && sessionAgent !== id)) {
       throw new Error("Cannot resolve Honcho workspace: missing or conflicting agent identity");
     }
-    if (!baseConfig.agents && !baseConfig.agentPeerId) return root;
+    if (!baseConfig.agents && !baseConfig.agentPeerId && !baseConfig.requireAgentMapping) return root;
     let context = contexts.get(id);
     if (!context) {
       context = createContext(resolveForAgent(baseConfig, id), id);
@@ -175,7 +175,7 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
     }
 
     async function ensureInitialized(): Promise<void> {
-      if (!contextAgentId && cfg.agents) throw new Error("Resolve an agent context before using Honcho");
+      if (!contextAgentId && (cfg.agents || cfg.requireAgentMapping)) throw new Error("Resolve an agent context before using Honcho");
       if (state.initialized) return;
       if (initPromise) return initPromise;
       initPromise = doInit();

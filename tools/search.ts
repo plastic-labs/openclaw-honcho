@@ -10,7 +10,7 @@ export function registerSearchTool(api: OpenClawPluginApi, rootState: PluginStat
       name: "honcho_search_conclusions",
       label: "Search Honcho conclusions",
       description:
-        "Semantic vector search over stored conclusions about the user. Returns raw memories ranked by relevance. Use for finding specific past context, decisions, or preferences.",
+        "Semantic vector search over this agent’s observed conclusions about the user. Returns raw memories ranked by relevance. Use for finding specific past context, decisions, or preferences.",
       parameters: Type.Object(
         {
           query: Type.String({
@@ -47,7 +47,11 @@ export function registerSearchTool(api: OpenClawPluginApi, rootState: PluginStat
           buildSessionKey({ sessionKey: toolCtx.sessionKey, agentId: toolCtx.agentId }),
         );
 
-        const representation = await participantPeer.representation({
+        const observerScoped = state.cfg.toolScope !== "workspace";
+        const reader = observerScoped ? await state.getAgentPeer(toolCtx.agentId) : participantPeer;
+
+        const representation = await reader.representation({
+          ...(observerScoped ? { target: participantPeer } : {}),
           searchQuery: query,
           searchTopK: topK ?? 10,
           searchMaxDistance: maxDistance ?? 0.5,

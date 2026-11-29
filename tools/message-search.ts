@@ -11,7 +11,7 @@ export function registerMessageSearchTool(api: OpenClawPluginApi, rootState: Plu
       name: "honcho_search_messages",
       label: "Search Messages",
       description:
-        "Search conversation messages across all sessions. Hybrid semantic + full-text search. Filter by sender (user/agent/all), date range, or metadata.",
+        "Search messages in sessions this agent participates in (workspace-wide only by configured opt-in). Hybrid semantic + full-text search. Filter by sender (user/agent/all), date range, or metadata.",
       parameters: Type.Object(
         {
           query: Type.String({
@@ -91,7 +91,30 @@ export function registerMessageSearchTool(api: OpenClawPluginApi, rootState: Plu
 
         // Route to the appropriate search method based on `from`
         let messages: Message[];
-        if (from === "user") {
+        if (state.cfg.toolScope !== "workspace") {
+          const agentPeer = await state.getAgentPeer(toolCtx.agentId);
+          const participantPeer = from === "user" ? await state.resolveToolParticipantPeer(
+            toolCtx, buildSessionKey({ sessionKey: toolCtx.sessionKey, agentId: toolCtx.agentId }),
+          ) : undefined;
+          const sender = from === "agent" ? agentPeer.id : participantPeer?.id;
+          const sessions = await agentPeer.sessions({ reverse: true });
+          messages = [];
+          const seen = new Set<string>();
+          // Search only member sessions, never a workspace-wide search followed
+          // by filtering. The async iterator covers subsequent membership pages.
+          for await (const session of sessions) {
+            const matches = await session.search(query, { ...searchOpts, limit: sender ? 100 : searchOpts.limit });
+            for (const message of matches) {
+              if (message.sessionId !== session.id || (sender && message.peerId !== sender)) continue;
+              const key = JSON.stringify([message.sessionId, message.id]);
+              if (seen.has(key)) continue;
+              seen.add(key);
+              messages.push(message);
+              if (messages.length >= searchOpts.limit) break;
+            }
+            if (messages.length >= searchOpts.limit) break;
+          }
+        } else if (from === "user") {
           const participantPeer = await state.resolveToolParticipantPeer(
             toolCtx,
             buildSessionKey({ sessionKey: toolCtx.sessionKey, agentId: toolCtx.agentId }),
