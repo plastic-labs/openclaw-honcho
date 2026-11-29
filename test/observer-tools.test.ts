@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerContextTool } from "../tools/context.js";
 import { registerSearchTool } from "../tools/search.js";
 import { registerMessageSearchTool } from "../tools/message-search.js";
 import { honchoConfigSchema, resolveForAgent } from "../config.js";
+
+afterEach(() => vi.unstubAllGlobals());
 
 function fixture(toolScope?: "observer" | "workspace") {
   const owner = {
@@ -21,9 +23,20 @@ function fixture(toolScope?: "observer" | "workspace") {
   const state: any = {
     cfg: { toolScope }, getAgentContext: () => state, ensureInitialized: vi.fn(async () => {}),
     getAgentPeer: vi.fn(async () => agent), resolveToolParticipantPeer: vi.fn(async () => owner),
-    honcho: { search: vi.fn(async () => [message("a", "human"), message("b", "human")]) },
+    honcho: { workspaceId: "workspace-a", http: { baseURL: "https://fake.invalid", apiKey: "fake-a", defaultHeaders: {} }, search: vi.fn(async () => [message("a", "human"), message("b", "human")]) },
     isParticipantPeerId: (id: string) => id === "human",
   };
+  vi.stubGlobal("fetch", vi.fn(async (url: URL, init: RequestInit) => {
+    if (url.pathname.endsWith("/sessions")) {
+      const page = await agent.sessions();
+      const items = []; for await (const s of page) items.push({ id: s.id });
+      return Response.json({ items, pages: 1 });
+    }
+    const body = JSON.parse(init.body as string), filters = body.filters.AND;
+    expect(filters[1]).toEqual({ session_id: { in: ["a"] } });
+    const matches = await own.search();
+    return Response.json(matches.map((m) => ({ id: m.id, session_id: m.sessionId, peer_id: m.peerId, content: m.content, metadata: {}, created_at: "2026-01-01T00:00:00Z" })));
+  }));
   function tool(register: any) {
     let result: any;
     register({ registerTool: (factory: any) => { result = factory({ agentId: "a", sessionKey: "agent:a:main" }); } }, state);

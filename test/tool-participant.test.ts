@@ -43,6 +43,7 @@ function setup() {
   };
   let wsMeta: Record<string, unknown> = {};
   fake.honcho = {
+    workspaceId: "test", http: { baseURL: "https://fake.invalid", defaultHeaders: {} },
     getMetadata: vi.fn(async () => wsMeta),
     setMetadata: vi.fn(async (m: Record<string, unknown>) => { wsMeta = m; }),
     peer: vi.fn(async (id: string) => {
@@ -76,8 +77,10 @@ beforeEach(() => {
   // Keep the developer's real ~/.honcho/config.json (peerName) out of the owner peer id.
   process.env.HONCHO_CONFIG_PATH = path.join(dir, "no-honcho-config.json");
   delete process.env.HONCHO_PEER_NAME;
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ items: [], pages: 0 })));
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   delete process.env.OPENCLAW_HONCHO_PEERS_FILE;
   delete process.env.HONCHO_CONFIG_PATH;
   rmSync(dir, { recursive: true, force: true });
@@ -100,7 +103,7 @@ describe("tools read the requester's own memory", () => {
     expect(peers.get("agent-main")!.chat.mock.calls[0][1].target.id).toBe("111");
     expect(peers.get("agent-main")!.card).toHaveBeenCalledWith(alice);
     expect(peers.get("agent-main")!.representation).toHaveBeenCalledWith(expect.objectContaining({ target: alice }));
-    expect(peers.get("agent-main")!.sessions).toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledWith(expect.objectContaining({ pathname: "/v3/workspaces/test/peers/agent-main/sessions" }), expect.anything());
     expect(alice.card).not.toHaveBeenCalled();
     expect(alice.representation).not.toHaveBeenCalled();
     expect(alice.search).not.toHaveBeenCalled();

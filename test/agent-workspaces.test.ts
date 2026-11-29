@@ -37,6 +37,7 @@ vi.mock("../honcho-client.js", () => ({
       search: record("session-search", []), uploadFile: record("upload", undefined),
     };
     const client = {
+      workspaceId: ws, http: { baseURL: cfg.baseUrl, apiKey: cfg.apiKey, defaultHeaders: {} },
       getMetadata: record("metadata", {}), setMetadata: record("metadata-write", undefined),
       peers: record("peers", []), session: record("session", session),
       search: record("search", []), chat: record("workspace-chat", ws),
@@ -70,7 +71,13 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_HONCHO_PEERS_FILE", path.join(dir, "peers.json"));
   vi.stubEnv("HONCHO_CONFIG_PATH", path.join(dir, "absent.json"));
   vi.stubEnv("HONCHO_PEER_NAME", "owner");
-  vi.stubGlobal("fetch", vi.fn(() => { throw new Error("Network forbidden in isolation tests"); }));
+  vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    const ws = url.pathname.split("/")[3];
+    if (!["workspace-a", "workspace-b"].includes(ws)) throw new Error("Unexpected destination");
+    fake.calls.push(ws + ":filtered-transport");
+    if (fake.fail === ws) throw new Error("workspace unavailable");
+    return Response.json(url.pathname.endsWith("/sessions") ? { items: [{ id: "synthetic-session" }], pages: 1 } : []);
+  }));
   fake.calls = []; fake.clients.clear(); fake.fail = "";
 });
 afterEach(() => { subagentParentMap.clear(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }); });
