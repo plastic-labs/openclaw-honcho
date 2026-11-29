@@ -3,9 +3,9 @@ import { Type } from "@sinclair/typebox";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
 
-export function registerWorkspaceChatTool(api: OpenClawPluginApi, state: PluginState): void {
+export function registerWorkspaceChatTool(api: OpenClawPluginApi, rootState: PluginState): void {
   api.registerTool(
-    () => ({
+    (toolCtx) => ({
       name: "honcho_workspace_chat",
       label: "Ask Honcho Workspace",
       description:
@@ -26,6 +26,7 @@ export function registerWorkspaceChatTool(api: OpenClawPluginApi, state: PluginS
         { additionalProperties: false }
       ),
       async execute(_toolCallId, params) {
+        const state = rootState.getAgentContext(toolCtx.agentId, toolCtx.sessionKey);
         const { query, depth = "quick" } = params as {
           query: string;
           depth?: "quick" | "thorough";

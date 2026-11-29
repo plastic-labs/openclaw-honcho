@@ -4,14 +4,15 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { Message } from "@honcho-ai/sdk";
 import type { PluginState } from "../state.js";
 import { buildSessionKey } from "../helpers.js";
+import { searchObserverMessages } from "./observer-message-search.js";
 
-export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginState): void {
+export function registerMessageSearchTool(api: OpenClawPluginApi, rootState: PluginState): void {
   api.registerTool(
     (toolCtx) => ({
       name: "honcho_search_messages",
       label: "Search Messages",
       description:
-        "Search conversation messages across all sessions. Hybrid semantic + full-text search. Filter by sender (user/agent/all), date range, or metadata.",
+        "Search messages in sessions this agent participates in (workspace-wide only by configured opt-in). Hybrid semantic + full-text search. Filter by sender (user/agent/all), date range, or metadata.",
       parameters: Type.Object(
         {
           query: Type.String({
@@ -51,7 +52,8 @@ export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginS
         },
         { additionalProperties: false }
       ),
-      async execute(_toolCallId, params) {
+      async execute(_toolCallId, params, signal) {
+        const state = rootState.getAgentContext(toolCtx.agentId, toolCtx.sessionKey);
         const {
           query,
           from = "all",
@@ -68,7 +70,6 @@ export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginS
           limit?: number;
         };
 
-        await state.ensureInitialized();
 
         // Build filters from remaining parameters (metadata, date range)
         const filters: Record<string, unknown> = {};
@@ -90,7 +91,26 @@ export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginS
 
         // Route to the appropriate search method based on `from`
         let messages: Message[];
-        if (from === "user") {
+        let partial = false;
+        let partialReason: string | undefined;
+        if (state.cfg.toolScope === "workspace") await state.ensureInitialized();
+        if (state.cfg.toolScope !== "workspace") {
+          const result = await searchObserverMessages({
+            query, filters, limit: searchOpts.limit, signal,
+            prepare: async () => {
+              await state.ensureInitialized();
+              const agentPeer = await state.getAgentPeer(toolCtx.agentId);
+              const participantPeer = from === "user" ? await state.resolveToolParticipantPeer(
+                toolCtx, buildSessionKey({ sessionKey: toolCtx.sessionKey, agentId: toolCtx.agentId }),
+              ) : undefined;
+              return { client: state.honcho, observerId: agentPeer.id,
+                senderId: from === "agent" ? agentPeer.id : participantPeer?.id };
+            },
+          });
+          messages = result.messages;
+          partial = result.partial;
+          partialReason = result.partialReason;
+        } else if (from === "user") {
           const participantPeer = await state.resolveToolParticipantPeer(
             toolCtx,
             buildSessionKey({ sessionKey: toolCtx.sessionKey, agentId: toolCtx.agentId }),
@@ -103,15 +123,17 @@ export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginS
           messages = await state.honcho.search(query, searchOpts);
         }
 
+        const notice = partial ? "Partial search: " + partialReason + "; results gathered before stopping. This is not an exhaustive no-match result.\n\n" : "";
+        const completion = { partial, ...(partialReason ? { partialReason } : {}) };
         if (!messages.length) {
           return {
             content: [
               {
                 type: "text",
-                text: `No messages found for: "${query}"${from !== "all" ? ` (from: ${from})` : ""}${hasFilters ? " (with filters applied)" : ""}`,
+                text: notice + `No messages found for: "${query}"${from !== "all" ? ` (from: ${from})` : ""}${hasFilters ? " (with filters applied)" : ""}`,
               },
             ],
-            details: { query, from, filters: hasFilters ? filters : null, count: 0 },
+            details: { query, from, filters: hasFilters ? filters : null, count: 0, ...completion },
           };
         }
 
@@ -144,10 +166,10 @@ export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginS
           content: [
             {
               type: "text",
-              text: `## Message Search: "${query}" (${results.length} result${results.length === 1 ? "" : "s"})\n\n${text}`,
+              text: notice + `## Message Search: "${query}" (${results.length} result${results.length === 1 ? "" : "s"})\n\n${text}`,
             },
           ],
-          details: { query, from, filters: hasFilters ? filters : null, count: results.length, results },
+          details: { query, from, filters: hasFilters ? filters : null, count: results.length, results, ...completion },
         };
       },
     }),

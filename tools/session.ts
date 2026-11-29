@@ -4,7 +4,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
 import { buildSessionKey, cleanMessageContent } from "../helpers.js";
 
-export function registerSessionTool(api: OpenClawPluginApi, state: PluginState): void {
+export function registerSessionTool(api: OpenClawPluginApi, rootState: PluginState): void {
   api.registerTool(
     (toolCtx) => ({
       name: "honcho_session",
@@ -39,6 +39,7 @@ export function registerSessionTool(api: OpenClawPluginApi, state: PluginState):
         { additionalProperties: false }
       ),
       async execute(_toolCallId, params) {
+        const state = rootState.getAgentContext(toolCtx.agentId, toolCtx.sessionKey);
         const {
           includeMessages = true,
           includeSummary = true,

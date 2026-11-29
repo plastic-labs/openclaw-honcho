@@ -33,6 +33,7 @@ function createMockState(): { state: PluginState; session: SessionStub } {
   const ownerPeer = { id: "owner", message: vi.fn((text: string) => ({ text })) };
 
   const state = {
+    getAgentContext: () => state,
     cfg: {
       noisePatterns: [],
       captureUnattributedMessages: true,

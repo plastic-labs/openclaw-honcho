@@ -4,13 +4,13 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
 import { buildSessionKey } from "../helpers.js";
 
-export function registerSearchTool(api: OpenClawPluginApi, state: PluginState): void {
+export function registerSearchTool(api: OpenClawPluginApi, rootState: PluginState): void {
   api.registerTool(
     (toolCtx) => ({
       name: "honcho_search_conclusions",
       label: "Search Honcho conclusions",
       description:
-        "Semantic vector search over stored conclusions about the user. Returns raw memories ranked by relevance. Use for finding specific past context, decisions, or preferences.",
+        "Semantic vector search over this agent’s observed conclusions about the user. Returns raw memories ranked by relevance. Use for finding specific past context, decisions, or preferences.",
       parameters: Type.Object(
         {
           query: Type.String({
@@ -34,6 +34,7 @@ export function registerSearchTool(api: OpenClawPluginApi, state: PluginState): 
         { additionalProperties: false }
       ),
       async execute(_toolCallId, params) {
+        const state = rootState.getAgentContext(toolCtx.agentId, toolCtx.sessionKey);
         const { query, topK, maxDistance } = params as {
           query: string;
           topK?: number;
@@ -46,7 +47,11 @@ export function registerSearchTool(api: OpenClawPluginApi, state: PluginState): 
           buildSessionKey({ sessionKey: toolCtx.sessionKey, agentId: toolCtx.agentId }),
         );
 
-        const representation = await participantPeer.representation({
+        const observerScoped = state.cfg.toolScope !== "workspace";
+        const reader = observerScoped ? await state.getAgentPeer(toolCtx.agentId) : participantPeer;
+
+        const representation = await reader.representation({
+          ...(observerScoped ? { target: participantPeer } : {}),
           searchQuery: query,
           searchTopK: topK ?? 10,
           searchMaxDistance: maxDistance ?? 0.5,

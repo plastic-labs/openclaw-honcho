@@ -25,6 +25,7 @@ function makePeer(id: string) {
     card: vi.fn(async () => ["fact"]),
     representation: vi.fn(async () => "rep"),
     search: vi.fn(async () => []),
+    sessions: vi.fn(async () => []),
     chat: vi.fn(async () => "answer"),
     getMetadata: vi.fn(async () => peer.metadata),
     setMetadata: vi.fn(async () => undefined),
@@ -42,6 +43,7 @@ function setup() {
   };
   let wsMeta: Record<string, unknown> = {};
   fake.honcho = {
+    workspaceId: "test", http: { baseURL: "https://fake.invalid", defaultHeaders: {} },
     getMetadata: vi.fn(async () => wsMeta),
     setMetadata: vi.fn(async (m: Record<string, unknown>) => { wsMeta = m; }),
     peer: vi.fn(async (id: string) => {
@@ -75,8 +77,10 @@ beforeEach(() => {
   // Keep the developer's real ~/.honcho/config.json (peerName) out of the owner peer id.
   process.env.HONCHO_CONFIG_PATH = path.join(dir, "no-honcho-config.json");
   delete process.env.HONCHO_PEER_NAME;
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ items: [], pages: 0 })));
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   delete process.env.OPENCLAW_HONCHO_PEERS_FILE;
   delete process.env.HONCHO_CONFIG_PATH;
   rmSync(dir, { recursive: true, force: true });
@@ -97,9 +101,12 @@ describe("tools read the requester's own memory", () => {
     const bob = peers.get("222")!;
     expect(session.context.mock.calls[0][0].peerTarget.id).toBe("111");
     expect(peers.get("agent-main")!.chat.mock.calls[0][1].target.id).toBe("111");
-    expect(alice.card).toHaveBeenCalled();
-    expect(alice.representation).toHaveBeenCalled();
-    expect(alice.search).toHaveBeenCalled();
+    expect(peers.get("agent-main")!.card).toHaveBeenCalledWith(alice);
+    expect(peers.get("agent-main")!.representation).toHaveBeenCalledWith(expect.objectContaining({ target: alice }));
+    expect(fetch).toHaveBeenCalledWith(expect.objectContaining({ pathname: "/v3/workspaces/test/peers/agent-main/sessions" }), expect.anything());
+    expect(alice.card).not.toHaveBeenCalled();
+    expect(alice.representation).not.toHaveBeenCalled();
+    expect(alice.search).not.toHaveBeenCalled();
     expect(bob.card).not.toHaveBeenCalled();
     expect(bob.representation).not.toHaveBeenCalled();
     expect(bob.search).not.toHaveBeenCalled();
@@ -136,7 +143,8 @@ describe("tool results", () => {
     const { state, peers } = setup();
     const aliceTurn = { sessionKey: GROUP_KEY, agentId: "main", requesterSenderId: "111" };
     const representation = "EXPLICIT:\n\n1. [2026-01-01 00:00:00] likes hiking\n2. [2026-01-01 00:00:00] has a dog\n\nDEDUCTIVE:\n\n1. [2026-01-01 00:00:00] goes outdoors\n    - likes hiking\n";
-    peers.get("111")!.representation.mockResolvedValue(representation);
+    await state.getAgentPeer("main");
+    peers.get("agent-main")!.representation.mockResolvedValue(representation);
 
     const context = await tool(registerContextTool, state, aliceTurn).execute("id", {});
     const search = await tool(registerSearchTool, state, aliceTurn).execute("id", { query: "hike" });

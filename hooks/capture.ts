@@ -1,6 +1,7 @@
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
+import { resolveForAgent } from "../config.js";
 import {
   buildSessionKey,
   classifySession,
@@ -25,7 +26,7 @@ import { subagentParentMap } from "./subagent.js";
  */
 export async function flushMessages(
   api: OpenClawPluginApi,
-  state: PluginState,
+  rootState: PluginState,
   messages: unknown[],
   ctx: {
     sessionKey?: string;
@@ -39,6 +40,7 @@ export async function flushMessages(
   },
 ): Promise<number> {
   if (!messages?.length) return 0;
+  const state = rootState.getAgentContext(ctx.agentId, ctx.sessionKey);
 
   let turnStart = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -64,8 +66,11 @@ export async function flushMessages(
 
   await state.ensureInitialized();
   const agentPeer = await state.getAgentPeer(agentId);
+  const parentConfig = parentAgentId ? resolveForAgent(rootState.cfg, parentAgentId) : undefined;
   const parentPeer =
-    isSubagent && parentAgentId && parentAgentId !== agentId
+    isSubagent && parentAgentId && parentAgentId !== agentId &&
+    parentConfig.workspaceId === state.cfg.workspaceId &&
+    parentConfig.baseUrl === state.cfg.baseUrl && parentConfig.apiKey === state.cfg.apiKey
       ? await state.getAgentPeer(parentAgentId)
       : null;
 
@@ -151,7 +156,8 @@ export function registerCaptureHook(api: OpenClawPluginApi, state: PluginState):
         { sessionKey: ctx.sessionKey, agentId: ctx.agentId },
         state.resolveDefaultAgentId,
       );
-      state.turnProvenance?.delete(sessionKey);
+      try { state.getAgentContext(ctx.agentId, ctx.sessionKey).turnProvenance?.delete(sessionKey); }
+      catch { /* No destination was resolved, so no provenance was saved. */ }
       if (isSubagentSession(ctx)) subagentParentMap.delete(ctx.sessionKey ?? "");
     }
   });

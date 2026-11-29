@@ -38,7 +38,7 @@ it("sends host and plugin headers on every request", async () => {
       expect(headers.get("X-Honcho-Client")).toBeNull();
     }
 
-    const state = { honcho } as unknown as PluginState;
+    const state = { honcho, getAgentContext: () => state } as unknown as PluginState;
     let llmOutput: ((e: unknown) => Promise<void>) | undefined;
     registerTelemetryHook(
       { on: (n: string, fn: never) => { if (n === "llm_output") llmOutput = fn; },

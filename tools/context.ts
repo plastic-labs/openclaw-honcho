@@ -4,13 +4,13 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
 import { buildSessionKey } from "../helpers.js";
 
-export function registerContextTool(api: OpenClawPluginApi, state: PluginState): void {
+export function registerContextTool(api: OpenClawPluginApi, rootState: PluginState): void {
   api.registerTool(
     (toolCtx) => ({
       name: "honcho_context",
       label: "Get User Context",
       description:
-        "Retrieve stored knowledge about the user across all sessions. Use 'card' for a quick key-facts list, 'full' for the complete representation.",
+        "Retrieve this agent’s observed knowledge about the user. Use 'card' for a quick key-facts list, 'full' for the complete representation.",
       parameters: Type.Object(
         {
           detail: Type.Optional(
@@ -24,6 +24,7 @@ export function registerContextTool(api: OpenClawPluginApi, state: PluginState):
         { additionalProperties: false }
       ),
       async execute(_toolCallId, params) {
+        const state = rootState.getAgentContext(toolCtx.agentId, toolCtx.sessionKey);
         const { detail = "card" } = params as { detail?: "card" | "full" };
 
         await state.ensureInitialized();
@@ -32,8 +33,11 @@ export function registerContextTool(api: OpenClawPluginApi, state: PluginState):
           buildSessionKey({ sessionKey: toolCtx.sessionKey, agentId: toolCtx.agentId }),
         );
 
+        const observerScoped = state.cfg.toolScope !== "workspace";
+        const reader = observerScoped ? await state.getAgentPeer(toolCtx.agentId) : participantPeer;
+
         if (detail === "card") {
-          const card = await participantPeer.card().catch((err) => {
+          const card = await reader.card(observerScoped ? participantPeer : undefined).catch((err) => {
             // Only treat NotFoundError as empty; re-throw others or log
             if (err?.name === "NotFoundError") return null;
             // Optionally log unexpected errors for debugging
@@ -65,7 +69,8 @@ export function registerContextTool(api: OpenClawPluginApi, state: PluginState):
         }
 
         // detail === "full"
-        const representation = await participantPeer.representation({
+        const representation = await reader.representation({
+          ...(observerScoped ? { target: participantPeer } : {}),
           includeMostFrequent: true,
         });
 

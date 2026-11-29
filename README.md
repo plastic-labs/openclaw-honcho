@@ -91,6 +91,10 @@ Run `openclaw honcho setup` to configure interactively, or set values directly i
 | `enableMemoryCompatibilityTools` | `boolean` | `false`            | Register legacy Honcho-backed `memory_search` and `memory_get` aliases for older OpenClaw hosts. Leave disabled on modern OpenClaw: memory-core owns these canonical names, and enabling aliases creates a tool-name conflict. |
 | `recall` | `object` | see below | How far each recall path may reach. See [Recall Boundaries](#recall-boundaries). |
 
+### Per-agent workspaces
+
+Set `agents.<agentId>.workspaceId` in the plugin config to keep agents in separate Honcho memory universes. Missing fields inherit global config; `agents.<agentId>.agentPeerId` optionally reuses an existing AI peer. See [per-agent configuration](docs/agent-configuration.md) for the config shape, supported overrides and fail-closed routing.
+
 ### Self-Hosted / Local Honcho
 
 Run `openclaw honcho setup`, enter a blank API key, and set the Base URL to your instance (e.g., `http://localhost:8000`).
@@ -179,8 +183,8 @@ Honcho handles all reasoning and synthesis in the cloud.
 
 OpenClaw uses a multi-agent architecture where a primary agent can spawn **subagents** to handle specialized tasks. The Honcho plugin is fully aware of this hierarchy:
 
-- **Automatic Subagent Detection** — When OpenClaw spawns a subagent, the plugin parses the trusted requester session key from the `subagent_spawned` hook to track the parent→child relationship. Each subagent session records its `parentPeerId` in metadata.
-- **Parent Observer Peer** — The spawning agent is added as a silent observer in the subagent's Honcho session (`observeMe: false, observeOthers: true`). This gives Honcho visibility into the full agent tree — the parent can see what its subagents are doing without its own messages being attributed to the subagent session.
+- **Automatic Subagent Detection** — When OpenClaw spawns a subagent, the plugin parses the trusted requester session key from the `subagent_spawned` hook to track the parent→child relationship. Subagent sessions record `parentPeerId` when the parent shares their Honcho destination.
+- **Parent Observer Peer** — When both agents share a Honcho destination, the spawning agent is added as a silent observer in the subagent's Honcho session (`observeMe: false, observeOthers: true`). This gives Honcho visibility into the full agent tree — the parent can see what its subagents are doing without its own messages being attributed to the subagent session.
 
 ## Workspace Files
 
@@ -254,17 +258,22 @@ is a partial one.
 A path set to `scope` with a missing or blank `scopeName` falls back to `session`
 rather than silently widening.
 
-The explicitly invoked tools (`honcho_context`, `honcho_search_conclusions`,
-`honcho_search_messages`) are always workspace-wide. They cannot be bounded
-uniformly on the current SDK surface — `peer.card()` takes no scoping and
-`peer.search()` takes only filters — so rather than ship a setting that applies to
-some of their calls and quietly skips others, they are left alone.
+The explicitly invoked tools default to `toolScope: "observer"`:
+- `honcho_context` reads the calling agent's card/representation **of the current participant**, not the participant's global representation.
+- `honcho_search_conclusions` searches that same observer/target representation.
+- `honcho_search_messages` enumerates the calling agent peer's member sessions (including membership pagination), then restricts the server search using a `session_id in [...]` allowlist and optional sender filter. Up to 100 sessions share each request, with at most four requests in flight; it does not embed/search once per session. It also checks every returned session/sender locally. An empty membership returns no results; errors never broaden to unrestricted workspace search.
+
+Observer message search has a 10-second overall budget (including initialization and membership), stops once the requested count is collected, and aborts outstanding search requests. Budget/cancellation responses preserve results gathered so far and explicitly set `details.partial: true` with `partialReason` (`budget` or `cancelled`); an empty partial result is **not** proof of no matches. Completed searches set `partial: false`. Batches complete in arrival order, so results across multiple batches are not a globally reranked top-K. Transport/auth errors still fail closed, without an unrestricted fallback or retries beyond the budget.
+
+Set `toolScope: "workspace"` globally or in an agent override to explicitly restore the former global-participant representation/card and workspace message-search behaviour. Tools stay registered in either mode. Observer message search visits recent member sessions first and stops at the requested combined result limit; it does not promise a workspace-global relevance ranking. Global workspace chat remains a separate explicit `enableWorkspaceChat` opt-in.
+
+Set `requireAgentMapping: true` to require an explicit `agents.<id>.workspaceId` for every caller. An absent mapping is an error rather than a fallback to the global workspace. This setting is recommended for a Gateway serving independent people.
 
 ### Keeping tenants apart
 
 These settings tune relevance, not tenancy. If one agent serves several clients,
 accounts or teams whose memory must not mix, **give them separate workspaces** —
-`workspaceId` is per plugin entry — or put each tenant's sessions in their own
+use `agents.<agentId>.workspaceId` for per-agent isolation — or put each tenant's sessions in their own
 Honcho scope and point `scopeName` at it. Narrowing recall inside a shared
 workspace limits what any one turn retrieves, but the memory is still derived and
 stored together.

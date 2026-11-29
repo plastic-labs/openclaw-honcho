@@ -3,9 +3,12 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
 import { buildSessionKey, extractSenderId, isSystemRun, sessionRecallOptions } from "../helpers.js";
 
-export function registerContextHook(api: OpenClawPluginApi, state: PluginState): void {
+export function registerContextHook(api: OpenClawPluginApi, rootState: PluginState): void {
   api.on("before_prompt_build", async (event, ctx) => {
     if (!event.prompt || event.prompt.length < 5) return;
+    let state: PluginState;
+    try { state = rootState.getAgentContext(ctx.agentId, ctx.sessionKey); }
+    catch (error) { api.logger.warn?.(`Failed to resolve Honcho context: ${error}`); return; }
     // Opening the session here would create the cron session capture refuses to write.
     if (!state.cfg.captureSystemRuns && isSystemRun(ctx)) return;
 

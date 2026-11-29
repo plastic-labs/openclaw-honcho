@@ -29,7 +29,7 @@ export type RecallScope = (typeof RECALL_SCOPES)[number];
 /**
  * Recall boundaries, set per path.
  *
- * All three default to `workspace`, which is Honcho's design: a workspace is
+ * Automatic and ask recall default to `workspace`, which is Honcho's design: a workspace is
  * the memory universe, and a peer's representation is synthesized across its
  * sessions. Narrowing is opt-in, for operators who want recall focused on the
  * conversation at hand rather than everything the peer has ever said.
@@ -38,10 +38,9 @@ export type RecallScope = (typeof RECALL_SCOPES)[number];
  * at the workspace level, or in a scope — not in how far a single recall call
  * reaches inside a shared workspace.
  *
- * Only the automatic and ask paths are covered. The explicitly invoked tools
- * cannot be bounded uniformly on the current SDK surface: `peer.card()` takes
- * no scoping at all and `peer.search()` takes only `filters`, so a setting for
- * them would apply to some of their calls and silently skip others.
+ * Automatic/ask recall boundaries below are distinct from toolScope, which
+ * defaults explicit tools to the calling agent observer. Workspace-global tool
+ * behaviour requires an explicit toolScope: "workspace" opt-in.
  */
 export type RecallConfig = {
   automatic: RecallScope;
@@ -50,6 +49,10 @@ export type RecallConfig = {
 };
 
 export type HonchoConfig = {
+  agents?: Record<string, AgentConfigOverrides>;
+  agentPeerId?: string;
+  requireAgentMapping?: boolean;
+  toolScope?: "observer" | "workspace";
   apiKey?: string;
   workspaceId: string;
   baseUrl: string;
@@ -66,6 +69,56 @@ export type HonchoConfig = {
   captureSystemRuns: boolean;
   recall: RecallConfig;
 };
+
+export type AgentConfigOverrides = Partial<Pick<HonchoConfig,
+  "workspaceId" | "apiKey" | "baseUrl" | "timeoutMs" | "noisePatterns" |
+  "disableDefaultNoisePatterns" | "ownerObserveOthers" | "crossSessionSearch" | "agentPeerId" | "toolScope"
+>>;
+
+function parseAgents(value: unknown): Record<string, AgentConfigOverrides> | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("agents must be an object keyed by OpenClaw agent id");
+  }
+  const agents: Record<string, AgentConfigOverrides> = Object.create(null);
+  const strings = ["workspaceId", "apiKey", "baseUrl", "agentPeerId"];
+  const booleans = ["disableDefaultNoisePatterns", "ownerObserveOthers", "crossSessionSearch"];
+  for (const [id, raw] of Object.entries(value)) {
+    if (!/^[a-z0-9_-]+$/.test(id) || !raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error(`Invalid agent override: ${id}`);
+    }
+    const override = raw as Record<string, unknown>;
+    for (const [key, v] of Object.entries(override)) {
+      const valid = key === "toolScope" ? v === "observer" || v === "workspace"
+        : strings.includes(key) ? typeof v === "string" && v.trim().length > 0
+        : booleans.includes(key) ? typeof v === "boolean"
+        : key === "timeoutMs" ? typeof v === "number" && Number.isFinite(v) && v > 0
+        : key === "noisePatterns" ? Array.isArray(v) && v.every((p) => typeof p === "string")
+        : false;
+      if (!valid) throw new Error(`Invalid agents.${id}.${key}`);
+      if ((key === "workspaceId" || key === "agentPeerId") && !/^[a-zA-Z0-9_-]{1,100}$/.test(v as string)) {
+        throw new Error(`Invalid agents.${id}.${key}`);
+      }
+    }
+    agents[id] = { ...override };
+  }
+  return agents;
+}
+
+/** Merge only declared overrides; invalid destinations never inherit another workspace. */
+export function resolveForAgent(base: HonchoConfig, agentId: string): HonchoConfig {
+  const override = base.agents && Object.hasOwn(base.agents, agentId) ? base.agents[agentId] : undefined;
+  if (base.requireAgentMapping && !override?.workspaceId) throw new Error(`No explicit Honcho workspace mapping for agent ${agentId}`);
+  if (!override) return { ...base, agents: undefined };
+  const disable = override.disableDefaultNoisePatterns ?? base.disableDefaultNoisePatterns;
+  const patterns = override.noisePatterns ?? base.noisePatterns.filter((p) => !DEFAULT_NOISE_PATTERNS.includes(p));
+  return {
+    ...base, ...override, agents: undefined,
+    ...(override.apiKey ? { apiKey: resolveEnvVars(override.apiKey) } : {}),
+    disableDefaultNoisePatterns: disable,
+    noisePatterns: [...new Set([...(disable ? [] : DEFAULT_NOISE_PATTERNS), ...patterns])],
+  };
+}
 
 function parseRecallScope(value: unknown, fallback: RecallScope): RecallScope {
   return typeof value === "string" && (RECALL_SCOPES as readonly string[]).includes(value)
@@ -113,6 +166,9 @@ function resolvePeerName(configured: unknown): string {
 export const honchoConfigSchema = {
   parse(value: unknown): HonchoConfig {
     const cfg = (value ?? {}) as Record<string, unknown>;
+    if (cfg.agentPeerId !== undefined && (typeof cfg.agentPeerId !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(cfg.agentPeerId))) {
+      throw new Error("Invalid agentPeerId");
+    }
 
     // API key: plugin config, then HONCHO_API_KEY, then ~/.honcho/config.json,
     // the file honcho-cli and the other Honcho integrations share.
@@ -141,6 +197,10 @@ export const honchoConfigSchema = {
     ];
 
     return {
+      requireAgentMapping: cfg.requireAgentMapping === true,
+      toolScope: cfg.toolScope === "workspace" ? "workspace" : "observer",
+      agents: parseAgents(cfg.agents),
+      agentPeerId: typeof cfg.agentPeerId === "string" && cfg.agentPeerId.trim() ? cfg.agentPeerId.trim() : undefined,
       apiKey,
       workspaceId:
         typeof cfg.workspaceId === "string" && cfg.workspaceId.length > 0
