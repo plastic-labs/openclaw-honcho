@@ -21,7 +21,7 @@ This release changes how Honcho sessions are named, removes several settings, an
 - **Every peer observes only itself**: Owner, participants and agent all join sessions with `observeMe: true, observeOthers: false`. `honcho_ask`, `honcho_session` and `openclaw honcho ask` read the person's own view instead of the agent's view of them (`openclaw honcho ask` drops `--agent`).
 - **Tools read only the requester's own memory (#158)**: `honcho_session`, `honcho_context`, `honcho_search_conclusions`, `honcho_ask` and `honcho_search_messages` target the sender OpenClaw reports for the tool call (`owner` for operator turns), not whoever spoke last in the channel.
 - **Long messages are chunked, never lost**: A message over Honcho's 25,000-character limit is saved as `[Part i/N]` parts. Before, one oversized message failed the whole turn with a 422 (#171).
-- **`HONCHO_WORKSPACE` replaces `HONCHO_WORKSPACE_ID`**, which is still read, with a deprecation warning; a later release drops it.
+- **`HONCHO_WORKSPACE` replaces `HONCHO_WORKSPACE_ID`.** On the first start, a `HONCHO_WORKSPACE_ID` value is copied once into `hosts.openclaw.workspace` (creating `~/.honcho/config.json` if needed) when neither `HONCHO_WORKSPACE`, the plugin config's `workspaceId` nor the block sets a workspace, and the gateway log lists the move. After that it is never read; if it is still set to a different value, the gateway logs one line to rename it to `HONCHO_WORKSPACE`.
 - Requires `@honcho-ai/harness-plugin-core` ^0.2.0 and `@honcho-ai/sdk` ^2.11.0.
 
 ### Removed

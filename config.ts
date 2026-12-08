@@ -15,6 +15,7 @@
 import {
   DEFAULT_BASE_URL,
   configPath,
+  effectiveBlock,
   normalizeBaseUrl,
   openclawHonchoReader,
   pickCredential,
@@ -50,8 +51,17 @@ export const REMOVED_SETTINGS = [
   "recall",
 ] as const;
 
-/** Old env names still read, with a warning, for now; a later release drops them. */
-const ENV_ALIASES: Array<[old: string, current: string]> = [["HONCHO_WORKSPACE_ID", "HONCHO_WORKSPACE"]];
+/**
+ * Env names 1.7.0 read that 1.8.0 copies into hosts.openclaw once, at the first
+ * start, and never reads again: `old` → `hosts.openclaw.<field>`, skipped when
+ * `current`, the plugin config's `pluginKey` or the block already says.
+ */
+const ENV_TRANSFERS = [
+  { old: "HONCHO_WORKSPACE_ID", current: "HONCHO_WORKSPACE", field: "workspace", pluginKey: "workspaceId" },
+] as const;
+
+/** An old env value to write into hosts.openclaw at startup. */
+export type EnvTransfer = { old: string; field: "workspace"; value: string };
 
 /** Env vars read before 1.8.0 that no longer do anything. */
 const REMOVED_ENV = ["HONCHO_TIMEOUT_MS"];
@@ -70,6 +80,8 @@ export type HonchoConfig = {
   enableWorkspaceChat: boolean;
   /** Messages for the operator: removed settings and old env names that were used. */
   deprecations: string[];
+  /** Old env values this start copies into hosts.openclaw (already in effect for this run). */
+  envTransfers: EnvTransfer[];
 };
 
 /**
@@ -90,25 +102,12 @@ function nonEmpty(v: unknown): string | undefined {
   return typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
 }
 
-/** `process.env` with old names copied to their current ones, plus what was renamed. */
-function aliasedEnv(env: Env): { env: Env; notes: string[] } {
-  const out: Env = { ...env };
-  const notes: string[] = [];
-  for (const [old, current] of ENV_ALIASES) {
-    if (!nonEmpty(env[old])) continue;
-    if (!nonEmpty(env[current])) out[current] = env[old];
-    notes.push(`${old} is deprecated; set ${current} instead. It still works for now; a later release stops reading it.`);
-  }
-  for (const name of REMOVED_ENV) {
-    if (env[name] !== undefined) notes.push(`${name} is no longer read (removed in openclaw-honcho 1.8.0).`);
-  }
-  return { env: out, notes };
-}
-
-export function parseHonchoConfig(value: unknown, rawEnv: Env = process.env): HonchoConfig {
+export function parseHonchoConfig(value: unknown, env: Env = process.env): HonchoConfig {
   const cfg = (value ?? {}) as Record<string, unknown>;
-  const { env, notes } = aliasedEnv(rawEnv);
-  const deprecations = [...notes];
+  const deprecations: string[] = [];
+  for (const name of REMOVED_ENV) {
+    if (env[name] !== undefined) deprecations.push(`${name} is no longer read (removed in openclaw-honcho 1.8.0).`);
+  }
   for (const key of REMOVED_SETTINGS) {
     if (key in cfg) {
       deprecations.push(
@@ -126,6 +125,25 @@ export function parseHonchoConfig(value: unknown, rawEnv: Env = process.env): Ho
     defaults: { workspace: DEFAULT_WORKSPACE },
     legacy: LEGACY_READER,
   });
+
+  // Old env names: copied once into an empty field, else never read again.
+  const block = effectiveBlock(file, HOST, LEGACY_READER);
+  const envTransfers: EnvTransfer[] = [];
+  for (const t of ENV_TRANSFERS) {
+    const old = nonEmpty(env[t.old]);
+    if (!old || nonEmpty(env[t.current]) || nonEmpty(cfg[t.pluginKey]) || nonEmpty(block[t.field])) continue;
+    envTransfers.push({ old: t.old, field: t.field, value: old });
+  }
+  const transferred = (field: EnvTransfer["field"]) => envTransfers.find((t) => t.field === field)?.value;
+  const workspaceId = nonEmpty(cfg.workspaceId) ?? transferred("workspace") ?? shared.workspace;
+  for (const t of ENV_TRANSFERS) {
+    const old = nonEmpty(env[t.old]);
+    if (!old || nonEmpty(env[t.current]) || transferred(t.field) || old === workspaceId) continue;
+    deprecations.push(
+      `${t.old}=${old} is no longer read (1.8.0 copies it into hosts.${HOST}.${t.field} once); the workspace in use is "${workspaceId}". ` +
+        `Delete it, or rename it to ${t.current} to set the workspace from the environment.`,
+    );
+  }
 
   const configuredUrl = nonEmpty(cfg.baseUrl);
   const baseUrl = configuredUrl ? normalizeBaseUrl(configuredUrl) : shared.baseUrl;
@@ -159,7 +177,7 @@ export function parseHonchoConfig(value: unknown, rawEnv: Env = process.env): Ho
   return {
     apiKey,
     credentialSource,
-    workspaceId: nonEmpty(cfg.workspaceId) ?? shared.workspace,
+    workspaceId,
     baseUrl: baseUrl || DEFAULT_BASE_URL,
     // The legacy reader keeps 1.7.0 installs (and new ones) on `owner`.
     peerName: nonEmpty(cfg.peerName) ?? shared.peerName,
@@ -167,6 +185,7 @@ export function parseHonchoConfig(value: unknown, rawEnv: Env = process.env): Ho
     disableDefaultNoisePatterns,
     enableWorkspaceChat: cfg.enableWorkspaceChat === true,
     deprecations,
+    envTransfers,
   };
 }
 

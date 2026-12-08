@@ -72,18 +72,46 @@ describe("Honcho configuration", () => {
     expect(honchoConfigSchema.parse({ peerName: "plugin" }).peerName).toBe("plugin");
   });
 
-  it("workspace: plugin config, then HONCHO_WORKSPACE, then the deprecated HONCHO_WORKSPACE_ID, then hosts.openclaw", () => {
+  it("workspace: plugin config, then HONCHO_WORKSPACE, then hosts.openclaw, else openclaw", () => {
     env.write({ hosts: { openclaw: { workspace: "from-block", schemaVersion: 2 } } });
     expect(parseHonchoConfig({}).workspaceId).toBe("from-block");
-
-    process.env.HONCHO_WORKSPACE_ID = "old-name";
-    const aliased = parseHonchoConfig({});
-    expect(aliased.workspaceId).toBe("old-name");
-    expect(aliased.deprecations.join("\n")).toMatch(/HONCHO_WORKSPACE_ID is deprecated; set HONCHO_WORKSPACE/);
-
     process.env.HONCHO_WORKSPACE = "new-name";
     expect(parseHonchoConfig({}).workspaceId).toBe("new-name");
     expect(parseHonchoConfig({ workspaceId: "plugin" }).workspaceId).toBe("plugin");
+  });
+
+  it("HONCHO_WORKSPACE_ID fills an empty workspace once, as a transfer for this start", () => {
+    process.env.HONCHO_WORKSPACE_ID = "old-name";
+    const cfg = parseHonchoConfig({});
+    expect(cfg.workspaceId).toBe("old-name");
+    expect(cfg.envTransfers).toEqual([{ old: "HONCHO_WORKSPACE_ID", field: "workspace", value: "old-name" }]);
+    expect(cfg.deprecations).toEqual([]);
+  });
+
+  it("HONCHO_WORKSPACE_ID is not transferred over HONCHO_WORKSPACE, a plugin workspaceId or a block workspace", () => {
+    process.env.HONCHO_WORKSPACE_ID = "old-name";
+    process.env.HONCHO_WORKSPACE = "new-name";
+    expect(parseHonchoConfig({})).toMatchObject({ workspaceId: "new-name", envTransfers: [], deprecations: [] });
+    delete process.env.HONCHO_WORKSPACE;
+
+    expect(parseHonchoConfig({ workspaceId: "plugin" })).toMatchObject({ workspaceId: "plugin", envTransfers: [] });
+
+    env.write({ hosts: { openclaw: { workspace: "from-block", schemaVersion: 2 } } });
+    const cfg = parseHonchoConfig({});
+    expect(cfg).toMatchObject({ workspaceId: "from-block", envTransfers: [] });
+  });
+
+  it("after the transfer, HONCHO_WORKSPACE_ID is never read; a different value gets one rename line", () => {
+    env.write({ hosts: { openclaw: { workspace: "work", schemaVersion: 2 } } });
+    process.env.HONCHO_WORKSPACE_ID = "work";
+    expect(parseHonchoConfig({}).deprecations).toEqual([]);
+
+    process.env.HONCHO_WORKSPACE_ID = "elsewhere";
+    const cfg = parseHonchoConfig({});
+    expect(cfg.workspaceId).toBe("work");
+    expect(cfg.envTransfers).toEqual([]);
+    expect(cfg.deprecations).toHaveLength(1);
+    expect(cfg.deprecations[0]).toMatch(/HONCHO_WORKSPACE_ID=elsewhere is no longer read.*"work".*rename it to HONCHO_WORKSPACE/);
   });
 
   it("reports removed settings and env vars instead of failing", () => {

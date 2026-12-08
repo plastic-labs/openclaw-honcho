@@ -7,7 +7,7 @@
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { Honcho, type Peer } from "@honcho-ai/sdk";
-import { ensureFreshCredential, migrateHost } from "@honcho-ai/harness-plugin-core";
+import { ensureFreshCredential, migrateHost, saveHost } from "@honcho-ai/harness-plugin-core";
 import { createHonchoClient, setClientApiKey } from "./honcho-client.js";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
@@ -108,9 +108,23 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
         "openclaw-honcho: not signed in. Run `openclaw honcho setup` to sign in, or set apiKey in the plugin config or HONCHO_API_KEY."
       );
     }
-    // Copy what 1.7.0 used (the `owner` peer) into hosts.openclaw, once. Only
-    // when the shared file exists: reading already resolves the same values.
-    if (existsSync(sharedPath)) {
+    if (cfg.envTransfers.length) {
+      // Old env names, copied once into hosts.openclaw (creating the file if
+      // needed). saveHost also applies the 1.7.0 migration below.
+      const patch = Object.fromEntries(cfg.envTransfers.map((t) => [t.field, t.value]));
+      void saveHost(sharedPath, HOST, patch, LEGACY_READER)
+        .then(() => {
+          const moved = cfg.envTransfers.map((t) => `${t.old}=${t.value} → hosts.${HOST}.${t.field}`).join(", ");
+          const names = cfg.envTransfers.map((t) => t.old).join(", ");
+          api.logger.info(
+            `[honcho] Moved your Honcho settings into hosts.${HOST} in ${sharedPath}: ${moved}. ` +
+              `${names} is no longer read; you can delete it.`,
+          );
+        })
+        .catch((error) => api.logger.warn(`[honcho] could not save your settings to ${sharedPath}: ${error}`));
+    } else if (existsSync(sharedPath)) {
+      // Copy what 1.7.0 used (the `owner` peer) into hosts.openclaw, once. Only
+      // when the shared file exists: reading already resolves the same values.
       void migrateHost(sharedPath, HOST, [], LEGACY_READER)
         .then((changed) => {
           if (changed.length) api.logger.info(`[honcho] Moved your Honcho settings into hosts.${HOST} in ${sharedPath}.`);

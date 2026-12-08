@@ -101,7 +101,7 @@ On its first start, 1.8.0 writes `hosts.openclaw` with the peer 1.7.0 used (`own
 
 ### Removed in 1.8.0
 
-`timeoutMs`, `ownerObserveOthers`, `crossSessionSearch`, `enableMemoryCompatibilityTools`, `captureSystemRuns` and `recall` are ignored. An existing config that sets them still loads; the gateway logs a line for each with the command that removes it. `HONCHO_WORKSPACE_ID` still works for now (it logs a deprecation; use `HONCHO_WORKSPACE`; a later release drops it), and `HONCHO_TIMEOUT_MS` is no longer read.
+`timeoutMs`, `ownerObserveOthers`, `crossSessionSearch`, `enableMemoryCompatibilityTools`, `captureSystemRuns` and `recall` are ignored. An existing config that sets them still loads; the gateway logs a line for each with the command that removes it. `HONCHO_WORKSPACE_ID` is copied once into `hosts.openclaw.workspace` on the first start of 1.8.0 (when nothing else sets a workspace) and is not read after that; use `HONCHO_WORKSPACE`. `HONCHO_TIMEOUT_MS` is no longer read.
 
 ### Self-Hosted / Local Honcho
 
