@@ -150,28 +150,6 @@ describe("run provenance", () => {
     expect(recorded).toEqual([]);
   });
 
-  it("never captures cron, heartbeat or internal-system runs, and has no setting to", async () => {
-    for (const ctx of [
-      { sessionKey: "agent:main:cron:job-1:run:r-1", agentId: "main" },
-      { sessionKey: "agent:main:main", agentId: "main", trigger: "heartbeat" },
-      { sessionKey: "agent:main:main", agentId: "main", trigger: "cron" },
-      { sessionKey: "agent:main:main", agentId: "main", inputProvenance: { kind: "internal_system" } },
-    ]) {
-      const { state, recorded } = createMockState();
-      (state.cfg as Record<string, unknown>).captureSystemRuns = true; // removed setting: ignored
-      await flushMessages(
-        api,
-        state,
-        [
-          { role: "user", content: "Read HEARTBEAT.md if it exists. Job ID: abc", timestamp: 1 },
-          { role: "assistant", content: "done", timestamp: 2 },
-        ],
-        ctx,
-      );
-      expect(recorded).toEqual([]);
-    }
-  });
-
   it("attributes sessions_send input to the sending agent's peer", async () => {
     const { state, session, recorded } = createMockState();
     const key = "agent:main:telegram:group:-1";

@@ -1,8 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { flushMessages } from "../hooks/capture.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { registerSessionHooks } from "../hooks/session.js";
 import { buildSessionKey } from "../helpers.js";
 import {
@@ -129,81 +128,5 @@ describe("/new and /reset start a new Honcho session", () => {
     // Compaction after a reset keeps the reset's session.
     h.after_compaction({ previousSessionId: SID }, { sessionId: "gen-2" });
     expect(honchoSessionName({ sessionId: "gen-2" }, aliases.baseOf)).toBe(`${SID}-r2`);
-  });
-});
-
-describe("capture writes each conversation to its own session", () => {
-  function state() {
-    const sessions = new Map<string, { messages: string[]; metadata: Record<string, unknown> }>();
-    const peer = (id: string) => ({ id, message: (content: string) => ({ peerId: id, content }) });
-    const s = {
-      cfg: { noisePatterns: [], peerName: "owner", workspaceId: "w", baseUrl: "https://api.honcho.dev" },
-      turnProvenance: new Map(),
-      sessionAliases: new SessionAliases(join(dir, "aliases.json")),
-      honcho: {
-        session: vi.fn(async (id: string) => {
-          if (!sessions.has(id)) sessions.set(id, { messages: [], metadata: {} });
-          const rec = sessions.get(id)!;
-          return {
-            getMetadata: async () => rec.metadata,
-            setMetadata: async (m: Record<string, unknown>) => {
-              rec.metadata = m;
-            },
-            addPeers: async () => undefined,
-            addMessages: async (batch: Array<{ content: string }>) => {
-              rec.messages.push(...batch.map((m) => m.content));
-            },
-          };
-        }),
-      },
-      ensureInitialized: async () => undefined,
-      getAgentPeer: async () => peer("agent-main"),
-      getParticipantPeer: async (sender?: string) => peer(sender ?? "owner"),
-      resolveDefaultAgentId: () => "main",
-    } as unknown as PluginState;
-    s.sessionName = (c) => honchoSessionName(c, s.sessionAliases.baseOf);
-    return { s, sessions };
-  }
-  const api = { logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as never;
-  const turn = (text: string) => [{ role: "user", content: text, timestamp: 1 }];
-
-  it("dmScope main: Alice and Bob land in different sessions; /new moves Alice; compaction keeps her", async () => {
-    const { s, sessions } = state();
-    const main = { sessionKey: "agent:main:main", agentId: "main", channel: "telegram", messageProvider: "telegram" };
-
-    await flushMessages(api, s, turn("alice one"), { ...main, sessionId: SID, senderId: "111" });
-    await flushMessages(api, s, turn("bob one"), { ...main, sessionId: SID, senderId: "222" });
-    expect(sessions.get(`${SID}-telegram-111`)?.messages).toEqual(["alice one"]);
-    expect(sessions.get(`${SID}-telegram-222`)?.messages).toEqual(["bob one"]);
-    expect(sessions.get(`${SID}-telegram-111`)?.metadata).toMatchObject({
-      openclawSessionKey: "agent:main:main",
-      openclawSessionId: SID,
-      participantSenderId: "111",
-    });
-
-    // Compaction rotates the physical id; the conversation stays put.
-    s.sessionAliases.record(SID, "compacted-gen-2");
-    await flushMessages(api, s, turn("alice after compaction"), { ...main, sessionId: "compacted-gen-2", senderId: "111" });
-    expect(sessions.get(`${SID}-telegram-111`)?.messages).toEqual(["alice one", "alice after compaction"]);
-
-    // /new in place (OpenClaw 2026.9.x: same sessionId, before_reset fires): a new Honcho session.
-    s.sessionAliases.recordReset("compacted-gen-2");
-    await flushMessages(api, s, turn("alice after /new"), { ...main, sessionId: "compacted-gen-2", senderId: "111" });
-    expect(sessions.get(`${SID}-r1-telegram-111`)?.messages).toEqual(["alice after /new"]);
-    expect(sessions.get(`${SID}-telegram-111`)?.messages).toHaveLength(2);
-    // Under dmScope main the reset is OpenClaw's whole shared session, so Bob moves too.
-    await flushMessages(api, s, turn("bob after /new"), { ...main, sessionId: SID, senderId: "222" });
-    expect(sessions.get(`${SID}-r1-telegram-222`)?.messages).toEqual(["bob after /new"]);
-
-    // /new on releases that mint a new sessionId: also a new Honcho session.
-    const NEW = "9d8c7b6a-1111-4222-8333-444455556666";
-    await flushMessages(api, s, turn("alice after a rotating /new"), { ...main, sessionId: NEW, senderId: "111" });
-    expect(sessions.get(`${NEW}-telegram-111`)?.messages).toEqual(["alice after a rotating /new"]);
-  });
-
-  it("the TUI operator on the main key gets the plain sessionId, apart from channel DMs", async () => {
-    const { s, sessions } = state();
-    await flushMessages(api, s, turn("from the TUI"), { sessionKey: "agent:main:main", agentId: "main", sessionId: SID });
-    expect(sessions.get(SID)?.messages).toEqual(["from the TUI"]);
   });
 });

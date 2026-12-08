@@ -40,7 +40,7 @@ describe("Honcho configuration", () => {
   });
   afterEach(() => env.restore());
 
-  it("defaults: workspace openclaw, peer owner, Honcho cloud, no key", () => {
+  it("defaults: workspace openclaw, peer owner, Honcho cloud, no key, workspace chat only when enabled", () => {
     const cfg = honchoConfigSchema.parse({});
     expect(cfg).toMatchObject({
       workspaceId: "openclaw",
@@ -50,9 +50,6 @@ describe("Honcho configuration", () => {
       deprecations: [],
     });
     expect(cfg.apiKey).toBeUndefined();
-  });
-
-  it("keeps workspace chat off unless explicitly enabled", () => {
     expect(honchoConfigSchema.parse({ enableWorkspaceChat: true }).enableWorkspaceChat).toBe(true);
   });
 

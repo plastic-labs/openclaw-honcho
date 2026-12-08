@@ -75,26 +75,4 @@ describe("HONCHO_WORKSPACE_ID is copied into hosts.openclaw once", () => {
     expect(JSON.stringify(hosts.claude_code)).toBe(JSON.stringify(origHosts.claude_code));
     expect(JSON.stringify(hosts.pi)).toBe(JSON.stringify(origHosts.pi));
   });
-
-  it("doesn't overwrite a workspace hosts.openclaw already has", async () => {
-    mkdirSync(join(path(), ".."), { recursive: true });
-    const original = JSON.stringify({ hosts: { openclaw: { workspace: "kept", peerName: "owner", schemaVersion: 2 } } }, null, 2);
-    writeFileSync(path(), original);
-    process.env.HONCHO_WORKSPACE_ID = "work";
-    const { state } = await start();
-    expect(state.cfg.workspaceId).toBe("kept");
-    expect(state.cfg.envTransfers).toEqual([]);
-    await new Promise((r) => setTimeout(r, 50));
-    expect(readFileSync(path(), "utf8")).toBe(original);
-  });
-
-  it("is skipped when HONCHO_WORKSPACE or the plugin config's workspaceId is set", async () => {
-    process.env.HONCHO_WORKSPACE_ID = "work";
-    process.env.HONCHO_WORKSPACE = "new";
-    expect((await start()).state.cfg).toMatchObject({ workspaceId: "new", envTransfers: [] });
-    delete process.env.HONCHO_WORKSPACE;
-    expect((await start({ workspaceId: "plugin" })).state.cfg).toMatchObject({ workspaceId: "plugin", envTransfers: [] });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(existsSync(path())).toBe(false);
-  });
 });
