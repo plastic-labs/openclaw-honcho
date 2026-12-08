@@ -18,7 +18,7 @@ openclaw gateway restart
 
 > **Important:** The `allowConversationAccess` is required to save new messages to Honcho. The plugin will log a warning at startup if this flag is missing.
 
-`openclaw honcho setup` prompts for your Honcho API key, writes the config, and optionally uploads any legacy memory files to Honcho.
+`openclaw honcho setup` signs you in to Honcho cloud in the browser (or takes an API key, or a self-hosted URL), writes the config, and optionally uploads any legacy memory files to Honcho.
 
 <details>
 <summary>Alternative: ClawHub Skill</summary>
@@ -78,22 +78,34 @@ Run `openclaw honcho setup` to configure interactively, or set values directly i
 
 | Key                    | Type       | Default                    | Description                               |
 | ---------------------- | ---------- | -------------------------- | ----------------------------------------- |
-| `apiKey`               | `string`   | —                          | Honcho API key (required for managed; omit for self-hosted). Unset, it falls back to `HONCHO_API_KEY`, then to `apiKey` in `~/.honcho/config.json` (shared with honcho-cli and the other Honcho integrations), together with that file's server URL. |
-| `workspaceId`          | `string`   | `"openclaw"`               | Honcho workspace ID for memory isolation. |
-| `baseUrl`              | `string`   | `"https://api.honcho.dev"` | API endpoint (for self-hosted instances). |
+| `apiKey`               | `string`   | —                          | Honcho API key. Leave it unset after signing in with `openclaw honcho setup`; see [Sign-in and the shared config file](#sign-in-and-the-shared-config-file). |
+| `workspaceId`          | `string`   | `"openclaw"`               | Honcho workspace ID. |
+| `baseUrl`              | `string`   | `"https://api.honcho.dev"` | API endpoint, for self-hosted Honcho. |
+| `peerName`             | `string`   | `"owner"`                  | Honcho peer id for the owner (CLI runs, migration, unknown senders under the `owner` policy). Set it to your user peer in another integration, in the same workspace, to share one representation. |
 | `noisePatterns`        | `string[]` | built-in defaults          | Patterns to skip messages. User-provided patterns are merged with built-in defaults (unless `disableDefaultNoisePatterns` is set). |
 | `disableDefaultNoisePatterns` | `boolean` | `false`           | When `true`, built-in noise patterns are not applied — only `noisePatterns` entries are used. |
-| `crossSessionSearch`   | `boolean`  | `true`                     | Default scope for Honcho's legacy `memory_search` alias when `enableMemoryCompatibilityTools` is enabled. It does not change memory-core's canonical `memory_search` behavior. |
-| `peerName`             | `string`   | `"owner"`                  | Honcho peer id used for the owner (CLI runs, migration, unknown senders under the `owner` policy). Opt-in: falls back to `HONCHO_PEER_NAME`, then `hosts.openclaw.peerName` in `~/.honcho/config.json`, then `owner`. The shared root `peerName` and `$USER` are ignored, so upgrading never moves an existing install off its `owner` peer. Set it to your user peer in another integration, in the same workspace, to share one representation. |
-| `ownerObserveOthers`   | `boolean`  | `false`                    | Whether the owner peer observes agent messages in Honcho's social model. |
-| `captureSystemRuns`    | `boolean`  | `false`                    | Save cron and heartbeat runs. Off by default: their prompts are machine-generated, not something a participant said. |
 | `enableWorkspaceChat`  | `boolean`  | `false`                    | Register `honcho_workspace_chat`, which answers from every participant's memory in the workspace. Off by default: anyone who can message the agent can ask it. |
-| `enableMemoryCompatibilityTools` | `boolean` | `false`            | Register legacy Honcho-backed `memory_search` and `memory_get` aliases for older OpenClaw hosts. Leave disabled on modern OpenClaw: memory-core owns these canonical names, and enabling aliases creates a tool-name conflict. |
-| `recall` | `object` | see below | How far each recall path may reach. See [Recall Boundaries](#recall-boundaries). |
+
+### Sign-in and the shared config file
+
+Each setting is resolved in this order, highest first:
+
+1. The plugin config above (`plugins.entries["openclaw-honcho"].config`).
+2. Environment variables: `HONCHO_API_KEY`, `HONCHO_BASE_URL`, `HONCHO_WORKSPACE`, `HONCHO_PEER_NAME`.
+3. `hosts.openclaw` in `~/.honcho/config.json`, the block this plugin owns in the file every Honcho integration shares: `apiKey` or `oauth`, `peerName`, `workspace`, `baseUrl`.
+4. The defaults above.
+
+Browser sign-in stores this plugin's own OAuth grant in `hosts.openclaw.oauth`; the gateway refreshes it before it expires. Sign-in is for Honcho cloud only; self-hosted Honcho uses an API key, or none.
+
+On its first start, 1.8.0 writes `hosts.openclaw` with the peer 1.7.0 used (`owner`), and touches nothing else in the file: not the top level, not other integrations' blocks. The honcho CLI's top-level `apiKey` and sign-in are never read. If they're the only credential in the file, startup logs that OpenClaw has no key of its own and to run `openclaw honcho setup`.
+
+### Removed in 1.8.0
+
+`timeoutMs`, `ownerObserveOthers`, `crossSessionSearch`, `enableMemoryCompatibilityTools`, `captureSystemRuns` and `recall` are ignored. An existing config that sets them still loads; the gateway logs a line for each with the command that removes it. `HONCHO_WORKSPACE_ID` is copied once into `hosts.openclaw.workspace` on the first start of 1.8.0 (when nothing else sets a workspace) and is not read after that; use `HONCHO_WORKSPACE`. `HONCHO_TIMEOUT_MS` is no longer read.
 
 ### Self-Hosted / Local Honcho
 
-Run `openclaw honcho setup`, enter a blank API key, and set the Base URL to your instance (e.g., `http://localhost:8000`).
+Run `openclaw honcho setup --reconfigure`, choose **Self-hosted Honcho**, and enter your instance's URL (e.g., `http://localhost:8000`) and, if it has auth on, an API key.
 
 For setting up a local Honcho server, see the [Honcho local development guide](https://github.com/plastic-labs/honcho?tab=readme-ov-file#local-development).
 
@@ -124,11 +136,9 @@ Add custom patterns via `noisePatterns` in your config:
 
 Custom patterns are merged with the built-in defaults. Each pattern matches if the message **equals** it or **starts with** it. Patterns starting with `/` are treated as anchored regex (e.g., `/^HEARTBEAT/i`).
 
-### Owner Peer Observation
+### Observation
 
-Honcho's `observeOthers` controls whether a peer forms representations of other peers based on messages it witnessed in shared sessions. The agent peer always has `observeOthers: true` — it sees and reasons about the user's messages. The owner (user) peer defaults to `observeOthers: false` — modeled only from what the user said, not what the agent replied.
-
-Set `ownerObserveOthers: true` to let the owner peer also observe agent messages. This gives Honcho perspective-aware memory: the owner stores conclusions about the agent based only on what it witnessed, enabling the user's representation to reflect the full conversational context rather than just their own side of it.
+Every peer in a session is reasoned about from its own messages: `observeMe: true`, `observeOthers: false`, for the owner, every participant and the agent. No peer builds a model of another, so every tool reads a person's own representation. (Before 1.8.0 the agent observed everyone and `honcho_ask` read the agent's view of the user; `ownerObserveOthers` is gone.)
 
 ### Peer Mappings
 
@@ -156,22 +166,24 @@ Map `sender_id` → Honcho peer ID in `~/.honcho/openclaw-peers.json` (override 
 In group chats (Discord, Slack, etc.), the plugin extracts the sender's platform ID from each inbound message and uses it directly as the Honcho peer ID. This gives every participant — humans and any other bots in the room — their own memory and representation in Honcho, rather than attributing all non-agent messages to a single generic peer.
 
 **How it works:**
-- The plugin reads the `sender_id` field from OpenClaw's "Conversation info (untrusted metadata):" block, which OpenClaw injects on every inbound message that has a known sender — including 1-on-1 DMs on platforms like Telegram, not just group chats.
+- The plugin takes the sender from the `senderId` OpenClaw passes with each run, which is set for every inbound message with a known sender — including 1-on-1 DMs on platforms like Telegram, not just group chats. On older OpenClaw releases that don't pass it, the plugin falls back to the `sender_id` in the "Conversation info (untrusted metadata):" block.
 - Each distinct sender ID becomes its own Honcho peer (e.g., `U07KX7DG002` becomes the Honcho peer ID directly, sanitized to `[A-Za-z0-9_-]`). You can alias a sender to a friendlier peer ID by editing the [peers file](#peer-mappings).
-- The default `owner` peer is used as a fallback when a message has no sender metadata at all (e.g., synthetic/system messages, or channel integrations that don't emit a `Conversation info` block), and — on legacy installs whose peers file uses `defaultUnknownPolicy: "owner"` — for any unknown sender. On fresh installs (`per-sender` policy) and platforms like Telegram, even DMs are attributed to the sender's own peer, not `owner`.
+- The default `owner` peer is used as a fallback when a message has no sender metadata at all (e.g., synthetic/system messages, or channel integrations that don't report a sender), and — on legacy installs whose peers file uses `defaultUnknownPolicy: "owner"` — for any unknown sender. On fresh installs (`per-sender` policy) and platforms like Telegram, even DMs are attributed to the sender's own peer, not `owner`.
 - Each OpenClaw agent gets its own Honcho peer (default `agent-{id}`, e.g., `agent-main`).
 - All tools (`honcho_context`, `honcho_ask`, etc.) automatically resolve the correct peer for the current session.
 
-Both message *attribution* (capture) and *context injection* (`before_prompt_build`) read `sender_id` directly from the current inbound message's metadata block, so the right participant peer is used from the very first turn — and on every turn in group chats, even when the speaker changes between turns. Sessions whose channel never emits sender metadata (no `Conversation info` block) stay attributed to `owner`.
+Both message *attribution* (capture) and *context injection* (`before_prompt_build`) use the current message's sender, so the right participant peer is used from the very first turn — and on every turn in group chats, even when the speaker changes between turns. Sessions whose channel never reports a sender stay attributed to `owner`.
 
 ## How it works
 
 Once installed, the plugin works automatically:
 
-- **Message Observation** — After every AI turn, the conversation is persisted to Honcho. Both user and agent messages are observed, allowing Honcho to build and refine its models. Message capture starts when the plugin is active for a session, and preserves original timestamps for captured messages. Messages are also flushed before session compaction and `/new`/`/reset`, so no conversation data is lost.
-- **Tool-Based Context Access** — The AI can query Honcho mid-conversation using tools like `honcho_context`, `honcho_search_conclusions`, and `honcho_ask` to retrieve relevant context about the user. Context is injected during OpenClaw's `before_prompt_build` phase, ensuring accurate turn boundaries.
-- **Multi-Peer Model** — Honcho maintains separate representations for each participant. Whenever an inbound message carries a `sender_id` (group chats, and DMs on platforms like Telegram), that sender gets their own peer, using their platform ID directly as the Honcho peer ID (or aliased via the [peers file](#peer-mappings) if configured). Each OpenClaw agent gets its own Honcho peer (default `agent-{id}`). The default `owner` peer is used as a fallback when a channel emits no sender metadata, and — on legacy installs whose peers file uses `defaultUnknownPolicy: "owner"` — for any unknown sender. **Migration boundary:** historical turns already attributed to `owner` (or to any prior peer ID) are not retroactively re-attributed when the plugin upgrades or when `peers` / `defaultUnknownPolicy` change. Only new inbound `sender_id`s create per-sender peers, so pre-existing sessions may show mixed attribution across the rollout. This gives every participant isolated, personalized memory going forward.
-- **Clean Persistence** — Platform metadata (conversation info, sender headers, thread context, forwarded messages) is stripped before saving to Honcho, ensuring only meaningful content is persisted. Noise messages (heartbeat acks, cron boilerplate, startup commands) are dropped entirely via configurable pattern filters.
+- **Message Observation** — After every AI turn, the user's and the agent's messages are saved to Honcho, with their original timestamps. Tool calls and tool results are not saved. A message over Honcho's 25,000-character limit is saved as `[Part i/N]` chunks, never cut off. Each new Honcho session joins two [scopes](https://docs.honcho.dev): this machine's short hostname and, when the agent's workspace is in a git repository, the repository's name.
+- **Sessions** — Each Honcho session is named by OpenClaw's session id, on every surface (CLI, TUI, Telegram, Discord and the rest). `/new`, `/reset`, `/resume` and OpenClaw's daily/idle resets start a new Honcho session (`<sessionId>-r<n>` when OpenClaw resets in place and keeps the id); compaction keeps the current one. Under `session.dmScope: "main"`, where OpenClaw puts every sender's DMs in one session (`agent:<id>:<session.mainKey>`, or `global` under `session.scope: "global"`), each sender gets their own Honcho session (`<sessionId>-<channel>-<senderId>`), so two people DMing the bot never share one. Sessions written by 1.7.0 and earlier keep their messages under their old ids.
+- **Never saved** — Cron, heartbeat and internal-system runs, and OpenClaw's active-memory recall runs: none of it is something a person said. There is no setting to save them.
+- **Memory in the prompt** — The Honcho directives (how to use memory, which tool to pick) sit in OpenClaw's memory prompt section. In one-on-one chats the person's peer card is added to the system prompt: fetched from Honcho once per session, then re-added from memory on later turns, with no Honcho call per turn. Group chats get no peer card, since it would show one member's memory to everyone. Everything else is recalled on demand with the tools below.
+- **Multi-Peer Model** — Honcho maintains separate representations for each participant. Whenever an inbound message carries a sender (group chats, and DMs on platforms like Telegram), that sender gets their own peer, using their platform ID directly as the Honcho peer ID (or aliased via the [peers file](#peer-mappings) if configured). Each OpenClaw agent gets its own Honcho peer (default `agent-{id}`). The default `owner` peer is used as a fallback when a channel reports no sender, and — on legacy installs whose peers file uses `defaultUnknownPolicy: "owner"` — for any unknown sender. **Migration boundary:** historical turns already attributed to `owner` (or to any prior peer ID) are not retroactively re-attributed when the plugin upgrades or when `peers` / `defaultUnknownPolicy` change.
+- **Clean Persistence** — Platform metadata (conversation info, sender headers, thread context, forwarded messages) and OpenClaw's runtime envelopes on CLI backends (`OpenClaw runtime context:` blocks, `⟦openclaw:ctx⟧` blocks, delivery hints, exec-completion notices, history-gap notes) are stripped before saving, so only what the person typed is stored. Text another agent routed in (`[Inter-session message] … isUser=false`) is saved under that agent's peer, never the person's. Noise messages (heartbeat acks, cron boilerplate, startup commands) are dropped via configurable pattern filters.
 
 Honcho handles all reasoning and synthesis in the cloud.
 
@@ -180,7 +192,7 @@ Honcho handles all reasoning and synthesis in the cloud.
 OpenClaw uses a multi-agent architecture where a primary agent can spawn **subagents** to handle specialized tasks. The Honcho plugin is fully aware of this hierarchy:
 
 - **Automatic Subagent Detection** — When OpenClaw spawns a subagent, the plugin parses the trusted requester session key from the `subagent_spawned` hook to track the parent→child relationship. Each subagent session records its `parentPeerId` in metadata.
-- **Parent Observer Peer** — The spawning agent is added as a silent observer in the subagent's Honcho session (`observeMe: false, observeOthers: true`). This gives Honcho visibility into the full agent tree — the parent can see what its subagents are doing without its own messages being attributed to the subagent session.
+- **Parent Peer** — The spawning agent is added to the subagent's Honcho session as a member (`observeMe: false, observeOthers: false`), so the session records the agent tree without the parent's messages being attributed to it.
 
 ## Workspace Files
 
@@ -206,79 +218,27 @@ The plugin provides 5 tools — 3 data retrieval (cheap, no LLM) and 2 interacti
 | `honcho_search_conclusions` | Data | Semantic vector search over stored conclusions. Returns raw memories ranked by relevance.      |
 | `honcho_search_messages`  | Data | Find specific messages across all sessions. Filter by sender (user/agent/all), date, metadata.   |
 | `honcho_session`         | Data | Current session history and summary. Supports semantic search within the session.               |
-| `honcho_ask`             | Q&A  | Ask Honcho a question about the user. `depth='quick'` for facts, `'thorough'` for synthesis.   |
+| `honcho_ask`             | Q&A  | Ask Honcho a question about the person, from their own memory. `depth='quick'` for facts, `'thorough'` for synthesis; `scope` (one name or several) limits the answer to those scopes' sessions and needs a workspace-level key. |
 | `honcho_workspace_chat`  | Q&A  | Ask Honcho a question about everyone in the workspace. Opt-in via `enableWorkspaceChat`.        |
 
 ## CLI Commands
 
 ```bash
-openclaw honcho setup                           # Configure API key and migrate legacy files
+openclaw honcho setup [--reconfigure]           # Sign in (or set an API key) and migrate legacy files
 openclaw honcho status                          # Show current installation and setup state
 openclaw honcho ask <question>                  # Query Honcho about the user
 openclaw honcho search <query> [-k N] [-d D]    # Semantic search over memory (topK, maxDistance)
 ```
 
-## Recall Boundaries
+## Keeping tenants apart
 
-A Honcho workspace is the memory universe: a peer's representation is synthesized
-across every session in it, and that synthesis is the point. Recall is therefore
-workspace-wide by default on every path.
-
-Narrowing is opt-in, per path, when you want recall focused on the conversation at
-hand rather than everything the peer has ever said:
-
-```jsonc
-{
-  "recall": {
-    "automatic": "workspace",  // context injected before every prompt
-    "ask": "workspace",        // honcho_ask
-    "scopeName": "client-a"    // Honcho scope used by either path set to "scope"
-  }
-}
-```
-
-| value | Conclusions | Peer card |
-|---|---|---|
-| `workspace` | Every session the peer has written to. The default. | Full card. |
-| `session` | The current Honcho session only. | **Dropped.** |
-| `scope` | The sessions belonging to `scopeName`, a [Honcho scope](https://docs.honcho.dev). Needs a workspace-level API key. A scope that exists but has no member sessions returns nothing rather than widening; a missing or blank `scopeName` falls back to `session` (see below). | The scope's own card. |
-
-`session` drops the peer card because a card has no session dimension — it is
-synthesized from everything the observer has seen, so Honcho cannot narrow it and
-withholds it rather than leak past the boundary.
-
-`ask: "session"` scopes conclusions but not the card: `peer.chat` fetches it
-unconditionally upstream. `automatic: "session"` is a true boundary; `ask: "session"`
-is a partial one.
-
-A path set to `scope` with a missing or blank `scopeName` falls back to `session`
-rather than silently widening.
-
-The explicitly invoked tools (`honcho_context`, `honcho_search_conclusions`,
-`honcho_search_messages`) are always workspace-wide. They cannot be bounded
-uniformly on the current SDK surface — `peer.card()` takes no scoping and
-`peer.search()` takes only filters — so rather than ship a setting that applies to
-some of their calls and quietly skips others, they are left alone.
-
-### Keeping tenants apart
-
-These settings tune relevance, not tenancy. If one agent serves several clients,
-accounts or teams whose memory must not mix, **give them separate workspaces** —
-`workspaceId` is per plugin entry — or put each tenant's sessions in their own
-Honcho scope and point `scopeName` at it. Narrowing recall inside a shared
-workspace limits what any one turn retrieves, but the memory is still derived and
-stored together.
+If one agent serves several clients, accounts or teams whose memory must not mix, **give them separate workspaces** — `workspaceId` is per plugin entry. (The `recall` boundary settings were removed in 1.8.0.)
 
 ## Local File Search (QMD Integration)
 
-Modern OpenClaw exposes its canonical `memory_search` and `memory_get` tools
-when a memory backend is configured. Honcho therefore leaves its legacy aliases
-disabled by default, avoiding duplicate tool-name warnings while still allowing
-Honcho's named tools and local file search to be used together.
-
-Only older OpenClaw hosts that do not provide canonical memory tools should set
-`enableMemoryCompatibilityTools: true`. Do not enable it on a host that already
-offers `memory_search` and `memory_get`.
+OpenClaw exposes its canonical `memory_search` and `memory_get` tools when a
+memory backend is configured, and Honcho's named tools work beside them. (Honcho's
+own legacy `memory_search` / `memory_get` aliases were removed in 1.8.0.)
 
 ### Setup
 

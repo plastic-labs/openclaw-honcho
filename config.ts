@@ -1,9 +1,34 @@
 /**
- * Configuration schema and parsing for the Honcho memory plugin.
+ * Configuration for the Honcho memory plugin.
+ *
+ * Highest wins, per setting:
+ *   1. OpenClaw's own plugin config (`plugins.entries.openclaw-honcho.config`)
+ *   2. `HONCHO_*` environment variables
+ *   3. `hosts.openclaw` in ~/.honcho/config.json, the block this plugin owns
+ *      (apiKey or an OAuth grant, peerName, workspace, baseUrl)
+ *   4. defaults: workspace `openclaw`, peer `owner`, Honcho cloud
+ *
+ * openclaw-honcho 1.7.0 read nothing from ~/.honcho/config.json, so core's
+ * `openclawHonchoReader` migrates only the peer (`owner`) into the block.
  */
 
-import { readFileSync } from "node:fs";
-import { configPath, loadConfig } from "@honcho-ai/harness-plugin-core";
+import {
+  DEFAULT_BASE_URL,
+  configPath,
+  effectiveBlock,
+  normalizeBaseUrl,
+  openclawHonchoReader,
+  pickCredential,
+  readConfigFile,
+  resolveConfig,
+  type CredentialSource,
+  type Env,
+} from "@honcho-ai/harness-plugin-core";
+
+export const HOST = "openclaw";
+export const LEGACY_READER = openclawHonchoReader;
+
+export const DEFAULT_WORKSPACE = "openclaw";
 
 export const DEFAULT_NOISE_PATTERNS: string[] = [
   "HEARTBEAT_OK",
@@ -13,65 +38,56 @@ export const DEFAULT_NOISE_PATTERNS: string[] = [
 ];
 
 /**
- * How far a recall call may reach.
- *
- * - `session`   — this Honcho session only.
- * - `scope`     — the sessions in `recall.scopeName`, a Honcho scope. Needs a
- *                 workspace-level API key. A scope with no member sessions
- *                 returns nothing rather than widening. Not to be confused with
- *                 a missing or blank `scopeName`, which falls back to `session`
- *                 below.
- * - `workspace` — every session the peer has written to.
+ * Plugin-config keys removed in 1.8.0. OpenClaw validates plugin config
+ * against the manifest schema, so they stay declared there (and are ignored
+ * here) for one release, or an upgraded install would refuse to load.
  */
-export const RECALL_SCOPES = ["session", "scope", "workspace"] as const;
-export type RecallScope = (typeof RECALL_SCOPES)[number];
+export const REMOVED_SETTINGS = [
+  "timeoutMs",
+  "ownerObserveOthers",
+  "crossSessionSearch",
+  "enableMemoryCompatibilityTools",
+  "captureSystemRuns",
+  "recall",
+] as const;
 
 /**
- * Recall boundaries, set per path.
- *
- * All three default to `workspace`, which is Honcho's design: a workspace is
- * the memory universe, and a peer's representation is synthesized across its
- * sessions. Narrowing is opt-in, for operators who want recall focused on the
- * conversation at hand rather than everything the peer has ever said.
- *
- * Narrowing is not a tenancy boundary. Keeping separate tenants apart belongs
- * at the workspace level, or in a scope — not in how far a single recall call
- * reaches inside a shared workspace.
- *
- * Only the automatic and ask paths are covered. The explicitly invoked tools
- * cannot be bounded uniformly on the current SDK surface: `peer.card()` takes
- * no scoping at all and `peer.search()` takes only `filters`, so a setting for
- * them would apply to some of their calls and silently skip others.
+ * Env names 1.7.0 read that 1.8.0 copies into hosts.openclaw once, at the first
+ * start, and never reads again: `old` → `hosts.openclaw.<field>`, skipped when
+ * `current`, the plugin config's `pluginKey` or the block already says.
  */
-export type RecallConfig = {
-  automatic: RecallScope;
-  ask: RecallScope;
-  scopeName?: string;
-};
+const ENV_TRANSFERS = [
+  { old: "HONCHO_WORKSPACE_ID", current: "HONCHO_WORKSPACE", field: "workspace", pluginKey: "workspaceId" },
+] as const;
+
+/** An old env value to write into hosts.openclaw at startup. */
+export type EnvTransfer = { old: string; field: "workspace"; value: string };
+
+/** Env vars read before 1.8.0 that no longer do anything. */
+const REMOVED_ENV = ["HONCHO_TIMEOUT_MS"];
 
 export type HonchoConfig = {
+  /** The token sent to Honcho: an API key or an OAuth access token. */
   apiKey?: string;
+  /** Where the token came from; `oauth` tokens are refreshed before use. */
+  credentialSource?: "pluginConfig" | CredentialSource;
   workspaceId: string;
   baseUrl: string;
-  timeoutMs?: number;
+  peerName: string;
   noisePatterns: string[];
   disableDefaultNoisePatterns: boolean;
-  peerName: string;
-  ownerObserveOthers: boolean;
-  crossSessionSearch: boolean;
-  enableMemoryCompatibilityTools: boolean;
   /** Register honcho_workspace_chat, which reads every participant's memory. Off by default. */
   enableWorkspaceChat: boolean;
-  /** Save cron/heartbeat runs. Off by default: their prompts are machine text. */
-  captureSystemRuns: boolean;
-  recall: RecallConfig;
+  /** Messages for the operator: removed settings and old env names that were used. */
+  deprecations: string[];
+  /** Old env values this start copies into hosts.openclaw (already in effect for this run). */
+  envTransfers: EnvTransfer[];
+  /**
+   * No credential resolved, but the shared file holds the honcho CLI's sign-in
+   * (a top-level key or grant). It is never read; startup says why.
+   */
+  cliSignInOnly: boolean;
 };
-
-function parseRecallScope(value: unknown, fallback: RecallScope): RecallScope {
-  return typeof value === "string" && (RECALL_SCOPES as readonly string[]).includes(value)
-    ? (value as RecallScope)
-    : fallback;
-}
 
 /**
  * Resolve environment variable references in config values.
@@ -87,105 +103,123 @@ function resolveEnvVars(value: string): string {
   });
 }
 
-/**
- * Owner peer id, opt-in only: plugin config, then HONCHO_PEER_NAME, then
- * hosts.openclaw.peerName in ~/.honcho/config.json, then the legacy "owner".
- * The shared root peerName and $USER are ignored on purpose: other integrations
- * default to them in their own workspaces, and moving existing installs off
- * "owner" would orphan their conclusions.
- */
-function resolvePeerName(configured: unknown): string {
-  const explicit = (v: unknown) => (typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined);
-  const fromConfig = explicit(configured);
-  if (fromConfig) return fromConfig;
-  const fromEnv = explicit(process.env.HONCHO_PEER_NAME);
-  if (fromEnv) return fromEnv;
-  try {
-    const file = JSON.parse(readFileSync(configPath(), "utf-8")) as {
-      hosts?: Record<string, { peerName?: unknown } | undefined>;
-    };
-    return explicit(file.hosts?.openclaw?.peerName) ?? "owner";
-  } catch {
-    return "owner";
-  }
+function nonEmpty(v: unknown): string | undefined {
+  return typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
 }
+
+export function parseHonchoConfig(value: unknown, env: Env = process.env): HonchoConfig {
+  const cfg = (value ?? {}) as Record<string, unknown>;
+  const deprecations: string[] = [];
+  for (const name of REMOVED_ENV) {
+    if (env[name] !== undefined) deprecations.push(`${name} is no longer read (removed in openclaw-honcho 1.8.0).`);
+  }
+  for (const key of REMOVED_SETTINGS) {
+    if (key in cfg) {
+      deprecations.push(
+        `plugins.entries.openclaw-honcho.config.${key} was removed in openclaw-honcho 1.8.0 and is ignored; ` +
+          `remove it with: openclaw config unset plugins.entries.openclaw-honcho.config.${key}`,
+      );
+    }
+  }
+
+  const file = readConfigFile(env);
+  // Env and the shared block, as every Honcho plugin resolves them.
+  const shared = resolveConfig(file, {
+    host: HOST,
+    env,
+    defaults: { workspace: DEFAULT_WORKSPACE },
+    legacy: LEGACY_READER,
+  });
+
+  // Old env names: copied once into an empty field, else never read again.
+  const block = effectiveBlock(file, HOST, LEGACY_READER);
+  const envTransfers: EnvTransfer[] = [];
+  for (const t of ENV_TRANSFERS) {
+    const old = nonEmpty(env[t.old]);
+    if (!old || nonEmpty(env[t.current]) || nonEmpty(cfg[t.pluginKey]) || nonEmpty(block[t.field])) continue;
+    envTransfers.push({ old: t.old, field: t.field, value: old });
+  }
+  const transferred = (field: EnvTransfer["field"]) => envTransfers.find((t) => t.field === field)?.value;
+  const workspaceId = nonEmpty(cfg.workspaceId) ?? transferred("workspace") ?? shared.workspace;
+  for (const t of ENV_TRANSFERS) {
+    const old = nonEmpty(env[t.old]);
+    if (!old || nonEmpty(env[t.current]) || transferred(t.field) || old === workspaceId) continue;
+    deprecations.push(
+      `${t.old}=${old} is no longer read (1.8.0 copies it into hosts.${HOST}.${t.field} once); the workspace in use is "${workspaceId}". ` +
+        `Delete it, or rename it to ${t.current} to set the workspace from the environment.`,
+    );
+  }
+
+  const configuredUrl = nonEmpty(cfg.baseUrl);
+  const baseUrl = configuredUrl ? normalizeBaseUrl(configuredUrl) : shared.baseUrl;
+
+  let apiKey: string | undefined;
+  let credentialSource: HonchoConfig["credentialSource"];
+  const configuredKey = nonEmpty(cfg.apiKey);
+  if (configuredKey) {
+    apiKey = resolveEnvVars(configuredKey);
+    credentialSource = "pluginConfig";
+  } else {
+    // HONCHO_API_KEY, else this plugin's grant (cloud only), else hosts.openclaw.apiKey.
+    const cred = pickCredential(file, { host: HOST, baseUrl, env, legacy: LEGACY_READER });
+    if (cred) {
+      apiKey = cred.token;
+      credentialSource = cred.source;
+    }
+  }
+
+  const disableDefaultNoisePatterns = cfg.disableDefaultNoisePatterns === true;
+  const userPatterns = Array.isArray(cfg.noisePatterns)
+    ? (cfg.noisePatterns as unknown[])
+        .filter((p): p is string => typeof p === "string")
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0)
+    : [];
+  const noisePatterns = [
+    ...new Set([...(disableDefaultNoisePatterns ? [] : DEFAULT_NOISE_PATTERNS), ...userPatterns]),
+  ];
+
+  return {
+    apiKey,
+    credentialSource,
+    workspaceId,
+    baseUrl: baseUrl || DEFAULT_BASE_URL,
+    // The legacy reader keeps 1.7.0 installs (and new ones) on `owner`.
+    peerName: nonEmpty(cfg.peerName) ?? shared.peerName,
+    noisePatterns,
+    disableDefaultNoisePatterns,
+    enableWorkspaceChat: cfg.enableWorkspaceChat === true,
+    deprecations,
+    envTransfers,
+    cliSignInOnly: !apiKey && hasCliSignIn(file),
+  };
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * The honcho CLI's sign-in at the top level of the shared file: `apiKey`,
+ * `auth.apiKey`, or an OAuth grant. Only detected, never read: no released
+ * openclaw-honcho used it, so using it now would start capture for users who
+ * never gave OpenClaw a key.
+ */
+export function hasCliSignIn(file: Record<string, unknown>): boolean {
+  const auth = isRecord(file.auth) ? file.auth : {};
+  const grant = isRecord(file.oauth) ? file.oauth : isRecord(auth.oauth) ? auth.oauth : undefined;
+  return Boolean(nonEmpty(file.apiKey) ?? nonEmpty(auth.apiKey) ?? (grant && nonEmpty(grant.accessToken)));
+}
+
+/** What startup logs when only the honcho CLI is signed in. */
+export const CLI_SIGN_IN_NOTICE =
+  "OpenClaw has no Honcho key of its own (the honcho CLI's sign-in in ~/.honcho/config.json isn't shared). Run `openclaw honcho setup` to sign in.";
 
 export const honchoConfigSchema = {
   parse(value: unknown): HonchoConfig {
-    const cfg = (value ?? {}) as Record<string, unknown>;
-
-    // API key: plugin config, then HONCHO_API_KEY, then ~/.honcho/config.json,
-    // the file honcho-cli and the other Honcho integrations share.
-    let apiKey: string | undefined;
-    let sharedBaseUrl: string | undefined;
-    if (typeof cfg.apiKey === "string" && cfg.apiKey.length > 0) {
-      apiKey = resolveEnvVars(cfg.apiKey);
-    } else if (process.env.HONCHO_API_KEY) {
-      apiKey = process.env.HONCHO_API_KEY;
-    } else {
-      const shared = loadConfig({ host: "openclaw" });
-      apiKey = shared.apiKey || undefined;
-      // A key from the shared file is only valid on the server that file names.
-      if (apiKey) sharedBaseUrl = shared.baseUrl;
-    }
-
-    const disableDefaultNoisePatterns = cfg.disableDefaultNoisePatterns === true;
-    const userPatterns = Array.isArray(cfg.noisePatterns)
-      ? (cfg.noisePatterns as unknown[])
-          .filter((p): p is string => typeof p === "string")
-          .map((p) => p.trim())
-          .filter((p) => p.length > 0)
-      : [];
-    const noisePatterns = [
-      ...new Set([...(disableDefaultNoisePatterns ? [] : DEFAULT_NOISE_PATTERNS), ...userPatterns]),
-    ];
-
-    return {
-      apiKey,
-      workspaceId:
-        typeof cfg.workspaceId === "string" && cfg.workspaceId.length > 0
-          ? cfg.workspaceId
-          : process.env.HONCHO_WORKSPACE_ID ?? "openclaw",
-      baseUrl:
-        typeof cfg.baseUrl === "string" && cfg.baseUrl.length > 0
-          ? cfg.baseUrl
-          : process.env.HONCHO_BASE_URL ?? sharedBaseUrl ?? "https://api.honcho.dev",
-      timeoutMs: (() => {
-        if (typeof cfg.timeoutMs === "number" && Number.isFinite(cfg.timeoutMs) && cfg.timeoutMs > 0) {
-          return cfg.timeoutMs;
-        }
-        if (process.env.HONCHO_TIMEOUT_MS !== undefined) {
-          const parsed = Number(process.env.HONCHO_TIMEOUT_MS);
-          if (Number.isFinite(parsed) && parsed > 0) return parsed;
-        }
-        return undefined;
-      })(),
-      noisePatterns,
-      disableDefaultNoisePatterns,
-      peerName: resolvePeerName(cfg.peerName),
-      ownerObserveOthers: typeof cfg.ownerObserveOthers === "boolean" ? cfg.ownerObserveOthers : false,
-      crossSessionSearch: typeof cfg.crossSessionSearch === "boolean" ? cfg.crossSessionSearch : true,
-      enableMemoryCompatibilityTools: cfg.enableMemoryCompatibilityTools === true,
-      enableWorkspaceChat: cfg.enableWorkspaceChat === true,
-      captureSystemRuns: cfg.captureSystemRuns === true,
-      recall: (() => {
-        const raw = (cfg.recall ?? {}) as Record<string, unknown>;
-        const scopeName =
-          typeof raw.scopeName === "string" && raw.scopeName.trim().length > 0
-            ? raw.scopeName.trim()
-            : undefined;
-        const resolve = (value: unknown, fallback: RecallScope): RecallScope => {
-          const parsed = parseRecallScope(value, fallback);
-          // "scope" without a name has no boundary to apply. Fall back to the
-          // session rather than silently widening to the whole workspace.
-          return parsed === "scope" && !scopeName ? "session" : parsed;
-        };
-        return {
-          automatic: resolve(raw.automatic, "workspace"),
-          ask: resolve(raw.ask, "workspace"),
-          scopeName,
-        };
-      })(),
-    };
+    return parseHonchoConfig(value);
   },
 };
+
+/** ~/.honcho/config.json, or HONCHO_CONFIG_PATH. */
+export function sharedConfigPath(env: Env = process.env): string {
+  return configPath(env);
+}

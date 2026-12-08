@@ -33,16 +33,24 @@ describe("Honcho tool registration", () => {
     expect(registeredNames(false, true)).toContain("honcho_workspace_chat");
   });
 
-  it("registers legacy memory aliases only when explicitly enabled", () => {
-    expect(registeredNames(true)).toEqual([
-      "honcho_session",
-      "honcho_context",
-      "honcho_search_conclusions",
-      "honcho_ask",
-      "honcho_search_messages",
-      "memory_search",
-      "memory_get",
-    ]);
+  it("never registers the legacy memory_search / memory_get aliases (memory-core owns them)", () => {
+    expect(registeredNames(true, true)).not.toContain("memory_search");
+    expect(registeredNames(true, true)).not.toContain("memory_get");
+  });
+});
+
+describe("memory prompt section (the Honcho directives)", () => {
+  it("carries the directives and the tools that are available", () => {
+    const lines = buildPromptSection({ availableTools: new Set(["honcho_ask", "honcho_context"]) } as never);
+    const text = lines.join("\n");
+    expect(text).toContain("You have persistent memory via Honcho.");
+    expect(text).toContain("Treat Honcho memory as background");
+    expect(text).toContain("- honcho_ask:");
+    expect(text).not.toContain("- honcho_session:");
+  });
+
+  it("is empty when no Honcho tool is available", () => {
+    expect(buildPromptSection({ availableTools: new Set(["memory_search"]) } as never)).toEqual([]);
   });
 });
 

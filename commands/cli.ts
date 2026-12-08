@@ -3,6 +3,18 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
+import {
+  OAuthError,
+  isCloud,
+  pollForToken,
+  readConfigFile,
+  readGrant,
+  requestDeviceCode,
+  saveGrant,
+  saveHost,
+  suggestPeerName,
+} from "@honcho-ai/harness-plugin-core";
+import { HOST, LEGACY_READER, sharedConfigPath } from "../config.js";
 import { createHonchoClient } from "../honcho-client.js";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
@@ -33,6 +45,33 @@ function contentHash(content: Buffer): string {
   return crypto.createHash("sha256").update(content).digest("hex");
 }
 
+/** OAuth client registered for this plugin in Honcho cloud. */
+export const OAUTH_CLIENT_ID = "openclaw-honcho";
+
+/**
+ * Browser sign-in to Honcho cloud (device code). The grant goes into
+ * hosts.openclaw in ~/.honcho/config.json, where the gateway refreshes it.
+ * Returns the access token, or null when sign-in did not finish.
+ */
+export async function deviceSignIn(
+  log: (line: string) => void = console.log,
+  sharedPath: string = sharedConfigPath(),
+): Promise<string | null> {
+  try {
+    const device = await requestDeviceCode({ clientId: OAUTH_CLIENT_ID, source: HOST });
+    log(`\nOpen ${device.verificationUriComplete}`);
+    log(`and confirm the code ${device.userCode}. Waiting for approval…`);
+    const tokens = await pollForToken(device, { clientId: OAUTH_CLIENT_ID });
+    await saveGrant(sharedPath, HOST, tokens);
+    log(`\n✓ Signed in. Saved to hosts.${HOST} in ${sharedPath}`);
+    return tokens.accessToken;
+  } catch (error) {
+    const reason = error instanceof OAuthError ? error.code : error instanceof Error ? error.message : String(error);
+    log(`\n! Sign-in did not finish (${reason}). Run \`openclaw honcho setup --reconfigure\` to try again.`);
+    return null;
+  }
+}
+
 export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
   api.registerCli(
     ({ program, workspaceDir }) => {
@@ -40,7 +79,7 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
 
       cmd
         .command("setup")
-        .description("Configure Honcho API key and upload memory files to Honcho")
+        .description("Sign in to Honcho (or set an API key) and upload memory files to Honcho")
         .option("--reconfigure", "Force re-entry of all configuration values")
         .action(async (options: { reconfigure?: boolean }) => {
           const configDir = path.join(os.homedir(), ".openclaw");
@@ -58,16 +97,36 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
           )?.config as Record<string, unknown> | undefined;
 
           const savedApiKey = (existingPluginCfg?.apiKey as string) ?? "";
-          const savedBaseUrl = (existingPluginCfg?.baseUrl as string) || "https://api.honcho.dev";
-          const savedWorkspaceId = (existingPluginCfg?.workspaceId as string) || "openclaw";
-          const hasExistingConfig = !!existingPluginCfg && !!savedApiKey;
+          const savedBaseUrl = (existingPluginCfg?.baseUrl as string) || state.cfg.baseUrl;
+          const savedWorkspaceId = (existingPluginCfg?.workspaceId as string) || state.cfg.workspaceId;
+          const sharedPath = sharedConfigPath();
+          const signedIn = !!readGrant(readConfigFile(), HOST, LEGACY_READER);
+          const hasExistingConfig = !!savedApiKey || (signedIn && isCloud(savedBaseUrl));
 
           console.log("\nHoncho Setup\n");
-          console.log("Get your API key from: https://app.honcho.dev\n");
           console.log("Honcho runs alongside OpenClaw's built-in memory-core; it does not take the memory slot.\n");
 
           const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
           const ask = (q: string): Promise<string> => new Promise((resolve) => rl.question(q, resolve));
+
+          /** Merge `patch` into plugins.entries.openclaw-honcho.config; `undefined` removes a key. */
+          const writePluginConfig = (patch: Record<string, unknown>) => {
+            let current: Record<string, unknown> = {};
+            try { current = JSON.parse(fs.readFileSync(configPath, "utf-8")); } catch { /* use empty */ }
+            if (!current.plugins) current.plugins = {};
+            const pluginsSection = current.plugins as Record<string, unknown>;
+            if (!pluginsSection.entries) pluginsSection.entries = {};
+            const entriesSection = pluginsSection.entries as Record<string, unknown>;
+            const existingEntry = (entriesSection["openclaw-honcho"] as Record<string, unknown>) ?? {};
+            const pluginCfg: Record<string, unknown> = { ...((existingEntry.config as Record<string, unknown>) ?? {}) };
+            for (const [k, v] of Object.entries(patch)) {
+              if (v === undefined) delete pluginCfg[k];
+              else pluginCfg[k] = v;
+            }
+            entriesSection["openclaw-honcho"] = { ...existingEntry, config: pluginCfg };
+            if (!fs.existsSync(configDir)) fs.mkdirSync(configDir, { recursive: true });
+            fs.writeFileSync(configPath, JSON.stringify(current, null, 2));
+          };
 
           try {
             let resolvedApiKey: string;
@@ -75,48 +134,68 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
             let resolvedWorkspaceId: string;
 
             if (hasExistingConfig && !options.reconfigure) {
-              const maskedKey = savedApiKey.length > 8
-                ? savedApiKey.slice(0, 4) + "..." + savedApiKey.slice(-4)
-                : "****";
               console.log("Existing configuration found:");
-              console.log(`  API key:      ${maskedKey}`);
+              if (savedApiKey) {
+                const maskedKey = savedApiKey.length > 8
+                  ? savedApiKey.slice(0, 4) + "..." + savedApiKey.slice(-4)
+                  : "****";
+                console.log(`  API key:      ${maskedKey}`);
+              } else {
+                console.log(`  Signed in:    Honcho cloud (hosts.${HOST} in ${sharedPath})`);
+              }
               console.log(`  Base URL:     ${savedBaseUrl}`);
               console.log(`  Workspace ID: ${savedWorkspaceId}`);
-              console.log('\nPress Enter to keep existing values, or use --reconfigure to change.\n');
+              console.log(`  Peer:         ${state.cfg.peerName}`);
+              console.log('\nRun with --reconfigure to change these.\n');
 
-              resolvedApiKey = savedApiKey;
+              resolvedApiKey = savedApiKey || state.cfg.apiKey || "";
               resolvedBaseUrl = savedBaseUrl;
               resolvedWorkspaceId = savedWorkspaceId;
               console.log("✓ Using existing configuration\n");
             } else {
-              console.log('Press Enter to use the default shown in [brackets].\n');
+              console.log("How should OpenClaw connect to Honcho?");
+              console.log("  1) Sign in to Honcho cloud in your browser (recommended)");
+              console.log("  2) Paste a Honcho cloud API key (https://app.honcho.dev)");
+              console.log("  3) Self-hosted Honcho");
+              const choice = (await ask("Choice [1]: ")).trim() || "1";
 
-              const apiKeyDefault = savedApiKey ? ` [${savedApiKey.slice(0, 4)}...${savedApiKey.slice(-4)}]` : "";
-              const apiKeyInput = await ask(`Honcho API key${apiKeyDefault || " (press Enter for self-hosted mode)"}: `);
-              const baseUrlInput = await ask(`Base URL [${savedBaseUrl}]: `);
+              if (choice === "3") {
+                const urlInput = await ask(`Base URL [${isCloud(savedBaseUrl) ? "http://localhost:8000" : savedBaseUrl}]: `);
+                resolvedBaseUrl = urlInput.trim() || (isCloud(savedBaseUrl) ? "http://localhost:8000" : savedBaseUrl);
+                const keyInput = await ask("API key (press Enter if your server has auth off): ");
+                resolvedApiKey = keyInput.trim();
+              } else if (choice === "2") {
+                const apiKeyDefault = savedApiKey ? ` [${savedApiKey.slice(0, 4)}...${savedApiKey.slice(-4)}]` : "";
+                resolvedApiKey = (await ask(`Honcho API key${apiKeyDefault}: `)).trim() || savedApiKey;
+                resolvedBaseUrl = "https://api.honcho.dev";
+              } else {
+                const token = await deviceSignIn(console.log, sharedPath);
+                if (!token) return;
+                resolvedApiKey = token;
+                resolvedBaseUrl = "https://api.honcho.dev";
+              }
+
               const workspaceIdInput = await ask(`Workspace ID [${savedWorkspaceId}]: `);
-
-              resolvedApiKey = apiKeyInput.trim() || savedApiKey;
-              resolvedBaseUrl = baseUrlInput.trim() || savedBaseUrl;
               resolvedWorkspaceId = workspaceIdInput.trim() || savedWorkspaceId;
 
-              // Write config
-              if (!config.plugins) config.plugins = {};
-              const pluginsSection = config.plugins as Record<string, unknown>;
-              if (!pluginsSection.entries) pluginsSection.entries = {};
-              const entriesSection = pluginsSection.entries as Record<string, unknown>;
-              const existingEntry = (entriesSection["openclaw-honcho"] as Record<string, unknown>) ?? {};
-              const pluginCfg: Record<string, unknown> = {
-                ...(existingEntry.config as Record<string, unknown> ?? {}),
-              };
-              if (resolvedApiKey) pluginCfg.apiKey = resolvedApiKey;
-              else delete pluginCfg.apiKey;
-              pluginCfg.baseUrl = resolvedBaseUrl;
-              pluginCfg.workspaceId = resolvedWorkspaceId;
-              entriesSection["openclaw-honcho"] = { ...existingEntry, config: pluginCfg };
+              const suggested = suggestPeerName(readConfigFile());
+              if (suggested !== state.cfg.peerName) {
+                console.log(`\nYour other Honcho tools call you "${suggested}". Use the same name to share one memory of you (in the same workspace).`);
+              }
+              const peerInput = (await ask(`Your name in Honcho [${state.cfg.peerName}]: `)).trim();
 
-              if (!fs.existsSync(configDir)) fs.mkdirSync(configDir, { recursive: true });
-              fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+              // The OpenClaw plugin config wins over hosts.openclaw, so a signed-in
+              // install keeps no key or server there.
+              const signingIn = choice !== "2" && choice !== "3";
+              writePluginConfig({
+                apiKey: signingIn ? undefined : resolvedApiKey || undefined,
+                baseUrl: isCloud(resolvedBaseUrl) ? undefined : resolvedBaseUrl,
+                workspaceId: resolvedWorkspaceId,
+                ...(peerInput && existingPluginCfg?.peerName !== undefined ? { peerName: peerInput } : {}),
+              });
+              if (peerInput && existingPluginCfg?.peerName === undefined) {
+                await saveHost(sharedPath, HOST, { peerName: peerInput }, LEGACY_READER);
+              }
               console.log("\n✓ Configuration saved to ~/.openclaw/openclaw.json");
             }
 
@@ -473,14 +552,13 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
       cmd
         .command("ask <question>")
         .description("Ask Honcho about the user")
-        .option("-a, --agent <id>", "Agent ID to query as (default: primary agent)")
         .option("-p, --peer <id>", "Channel peer ID or Honcho peer ID to target (default: owner)")
-        .action(async (question: string, options: { agent?: string; peer?: string }) => {
+        .action(async (question: string, options: { peer?: string }) => {
           try {
             await state.ensureInitialized();
-            const agentPeer = await state.getAgentPeer(options.agent ?? state.resolveDefaultAgentId());
             const participantPeer = await state.getParticipantPeer(options.peer);
-            const answer = await agentPeer.chat(question, { target: participantPeer });
+            // The participant's own view, as honcho_ask reads it.
+            const answer = await participantPeer.chat(question);
             console.log(answer ?? "No information available.");
           } catch (error) {
             console.error(`Failed to query: ${error}`);

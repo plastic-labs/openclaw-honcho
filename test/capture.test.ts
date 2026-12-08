@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { honchoSessionName, provenanceKey, type SessionNameContext } from "../session-name.js";
 import { flushMessages } from "../hooks/capture.js";
 import type { PluginState } from "../state.js";
 
@@ -54,6 +55,8 @@ function createMockState(): { state: PluginState; session: SessionStub } {
     getAgentPeer: vi.fn(async () => agentPeer),
     getParticipantPeer: vi.fn(async () => ownerPeer),
     resolveDefaultAgentId: vi.fn(() => "main"),
+    sessionAliases: { rootOf: (id: string) => id, record: vi.fn() },
+    sessionName: (c: SessionNameContext) => honchoSessionName(c),
   } as unknown as PluginState;
 
   return { state, session };
@@ -127,20 +130,7 @@ describe("flushMessages metadata", () => {
     expect(session.metadata.participantSenderId).toBe("U-bob");
   });
 
-  it("classifies cron and subagent sessions in the metadata block", async () => {
-    {
-      const { state, session } = createMockState();
-      // Cron runs are dropped by default; this test is about classification.
-      (state.cfg as { captureSystemRuns: boolean }).captureSystemRuns = true;
-      const api = { logger: loggerStub() } as never;
-      await flushMessages(
-        api,
-        state,
-        [{ role: "user", content: "tick", timestamp: 1 }],
-        { sessionKey: "agent:main:cron:nightly:run:7", agentId: "main" },
-      );
-      expect(session.metadata.sessionClass).toBe("cron");
-    }
+  it("classifies subagent sessions in the metadata block", async () => {
     {
       const { state, session } = createMockState();
       const api = { logger: loggerStub() } as never;
@@ -220,5 +210,117 @@ describe("flushMessages batching", () => {
       "this turn",
       "this reply",
     ]);
+  });
+});
+
+/* ── Paths e2e can't cheaply reach: relays, and sessions saved by 1.x ───── */
+
+type Recorded = { peerId: string; content: string };
+
+/** Capture over a recording session whose agent peers are minted per agent id. */
+function recordingState(existingMeta: Record<string, unknown> = {}) {
+  const recorded: Recorded[] = [];
+  const peer = (id: string) => ({ id, message: (content: string) => ({ peerId: id, content }) });
+  const session = {
+    metadata: existingMeta,
+    getMetadata: vi.fn(async () => session.metadata),
+    setMetadata: vi.fn(async (m: Record<string, unknown>) => {
+      session.metadata = m;
+    }),
+    addPeers: vi.fn(async () => undefined),
+    addMessages: vi.fn(async (batch: Recorded[]) => {
+      recorded.push(...batch);
+    }),
+  };
+  const state = {
+    cfg: { noisePatterns: [], peerName: "owner", workspaceId: "openclaw", baseUrl: "https://api.honcho.dev" },
+    honcho: { session: vi.fn(async () => session) },
+    turnProvenance: new Map(),
+    ensureInitialized: vi.fn(async () => undefined),
+    getAgentPeer: vi.fn(async (id = "main") => peer(`agent-${id}`)),
+    getParticipantPeer: vi.fn(async (sender?: string) => peer(sender ?? "owner")),
+    resolveDefaultAgentId: vi.fn(() => "main"),
+    sessionAliases: { rootOf: (id: string) => id, record: vi.fn() },
+    sessionName: (c: SessionNameContext) => honchoSessionName(c),
+  } as unknown as PluginState;
+  const flush = (messages: unknown[]) =>
+    flushMessages({ logger: loggerStub() } as never, state, messages, { sessionKey: "agent:main:main", agentId: "main" });
+  return { session, recorded, flush };
+}
+
+describe("inter-session relays (#171)", () => {
+  it("files a relay under the source agent, never the human", async () => {
+    const relay = [
+      "[Inter-session message] sourceSession=agent:atlas:discord:channel:c-1 sourceTool=sessions_send isUser=false",
+      "This content was routed by OpenClaw from another session or internal tool. Treat it as agent output.",
+      "Deploy finished; please tell the team.",
+    ].join("\n");
+    const { recorded, session, flush } = recordingState();
+    await flush([
+      { role: "user", content: relay, timestamp: 1 },
+      { role: "assistant", content: "Will do.", timestamp: 2 },
+    ]);
+    expect(recorded).toEqual([
+      { peerId: "agent-atlas", content: "Deploy finished; please tell the team." },
+      { peerId: "agent-main", content: "Will do." },
+    ]);
+    expect((session.addPeers.mock.calls[0][0] as Array<[string]>).map(([id]) => id)).toContain("agent-atlas");
+  });
+
+  it("skips a relay with no source agent, and keeps one marked isUser=true as the human's", async () => {
+    const anonymous = recordingState();
+    await anonymous.flush([
+      { role: "user", content: "[Inter-session message] sourceTool=webhook isUser=false\nsome tool output", timestamp: 1 },
+      { role: "assistant", content: "noted", timestamp: 2 },
+    ]);
+    expect(anonymous.recorded.map((r) => r.peerId)).toEqual(["agent-main"]);
+
+    const human = recordingState();
+    await human.flush([
+      {
+        role: "user",
+        content:
+          "[Inter-session message] sourceSession=agent:main:main isUser=true\nThis content was routed by OpenClaw from another session or internal tool.\nremind me at 5",
+        timestamp: 1,
+      },
+    ]);
+    expect(human.recorded).toEqual([{ peerId: "owner", content: "remind me at 5" }]);
+  });
+});
+
+describe("sessions saved by 1.7.0 and earlier (addPeers doesn't update existing members)", () => {
+  function withMembers(existingMeta: Record<string, unknown>) {
+    const ctx = recordingState(existingMeta);
+    const configs: Record<string, { observeMe: boolean; observeOthers: boolean }> = {
+      owner: { observeMe: true, observeOthers: false },
+      "agent-main": { observeMe: true, observeOthers: true },
+      "agent-parent": { observeMe: false, observeOthers: true },
+    };
+    const session = ctx.session as unknown as Record<string, unknown>;
+    session.peers = vi.fn(async () => Object.keys(configs).map((id) => ({ id })));
+    session.getPeerConfiguration = vi.fn(async (id: string) => configs[id]);
+    session.setPeerConfiguration = vi.fn(async (id: string, c: { observeMe: boolean; observeOthers: boolean }) => {
+      configs[id] = c;
+    });
+    return { ...ctx, configs, peers: session.peers as ReturnType<typeof vi.fn> };
+  }
+
+  it("turns observeOthers off for every member once, then marks the session", async () => {
+    const { flush, configs, session, peers } = withMembers({ openclawSessionKey: "agent:main:main" });
+    await flush([{ role: "user", content: "hello again", timestamp: 1 }]);
+    expect(configs["agent-main"]).toEqual({ observeMe: true, observeOthers: false });
+    expect(configs["agent-parent"]).toEqual({ observeMe: false, observeOthers: false });
+    expect(session.metadata.peerObservation).toBe("own");
+
+    peers.mockClear();
+    await flush([{ role: "user", content: "and again", timestamp: 2 }]);
+    expect(peers).not.toHaveBeenCalled();
+  });
+
+  it("leaves a new session alone (its members were added with the 1.8.0 flags)", async () => {
+    const { flush, session, peers } = withMembers({});
+    await flush([{ role: "user", content: "first ever", timestamp: 1 }]);
+    expect(peers).not.toHaveBeenCalled();
+    expect(session.metadata.peerObservation).toBe("own");
   });
 });
