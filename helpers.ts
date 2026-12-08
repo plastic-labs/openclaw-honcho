@@ -442,7 +442,8 @@ async function repoName(dir: string): Promise<string | null> {
   }
 }
 
-function scopeName(value: string): string {
+/** A scope name as sessions join it: lowercase, anything but `a-z0-9_-` as `-`. */
+export function scopeName(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9_-]/g, "-");
 }
 

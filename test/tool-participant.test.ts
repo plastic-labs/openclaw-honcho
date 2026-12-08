@@ -153,3 +153,37 @@ describe("tool results", () => {
     expect(ask.details.answer).toBe("answer");
   });
 });
+
+describe("honcho_ask scope", () => {
+  const turn = { sessionKey: GROUP_KEY, agentId: "main", requesterSenderId: "111" };
+
+  it("whole memory by default; a scope is cleaned like session scopes; several work", async () => {
+    const { state, peers } = setup();
+    const ask = tool(registerAskTool, state, turn);
+    await ask.execute("id", { query: "q" });
+    await ask.execute("id", { query: "q", scope: " My Repo " });
+    await ask.execute("id", { query: "q", scope: ["My Repo", "Laptop.Local", "  ", "my-repo"] });
+    const calls = peers.get("111")!.chat.mock.calls as unknown as Array<[string, Record<string, unknown>]>;
+    expect(calls[0][1]).toEqual({ reasoningLevel: "low" });
+    expect(calls[1][1]).toEqual({ scope: "my-repo", reasoningLevel: "low" });
+    expect(calls[2][1]).toEqual({ scope: ["my-repo", "laptop-local"], reasoningLevel: "low" });
+  });
+
+  it("a key that can't ask scoped questions gets a message to ask without scope, not an error", async () => {
+    const { state, peers } = setup();
+    const denied = Object.assign(new Error("`scope` requires a workspace- or admin-level key"), { status: 401 });
+    peers.get("111")!.chat.mockRejectedValueOnce(denied as never);
+    const res = await tool(registerAskTool, state, turn).execute("id", { query: "q", scope: "my-repo" });
+    expect(res.content[0].text).toMatch(/workspace-level Honcho key.*without `scope`/);
+    expect(res.details.keyLevelDenied).toBe(true);
+  });
+
+  it("other failures still throw, and so does a key-level refusal without a scope", async () => {
+    const { state, peers } = setup();
+    const ask = tool(registerAskTool, state, turn);
+    peers.get("111")!.chat.mockRejectedValueOnce(Object.assign(new Error("JWT expired"), { status: 401 }) as never);
+    await expect(ask.execute("id", { query: "q", scope: "my-repo" })).rejects.toThrow("JWT expired");
+    peers.get("111")!.chat.mockRejectedValueOnce(Object.assign(new Error("not permissioned"), { status: 403 }) as never);
+    await expect(ask.execute("id", { query: "q" })).rejects.toThrow("not permissioned");
+  });
+});

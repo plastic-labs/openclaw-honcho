@@ -76,3 +76,60 @@ describe("HONCHO_WORKSPACE_ID is copied into hosts.openclaw once", () => {
     expect(JSON.stringify(hosts.pi)).toBe(JSON.stringify(origHosts.pi));
   });
 });
+
+describe("the honcho CLI's top-level sign-in is never used, only noticed", () => {
+  const prev = { ...process.env };
+  beforeEach(() => {
+    for (const k of Object.keys(process.env)) if (k.startsWith("HONCHO_")) delete process.env[k];
+    process.env.HONCHO_CONFIG_PATH = join(process.env.HOME!, ".honcho", `config-${Math.random().toString(36).slice(2)}.json`);
+  });
+  afterEach(() => {
+    for (const k of Object.keys(process.env)) if (k.startsWith("HONCHO_")) delete process.env[k];
+    Object.assign(process.env, Object.fromEntries(Object.entries(prev).filter(([k]) => k.startsWith("HONCHO_"))));
+  });
+  const path = () => process.env.HONCHO_CONFIG_PATH!;
+  const write = (file: unknown) => {
+    mkdirSync(join(process.env.HOME!, ".honcho"), { recursive: true });
+    writeFileSync(path(), JSON.stringify(file, null, 2));
+  };
+  const read = () => JSON.parse(readFileSync(path(), "utf8"));
+  const NOTICE = /has no Honcho key of its own.*honcho CLI's sign-in.*isn't shared.*openclaw honcho setup/;
+  const OTHER = { claude_code: { apiKey: "cc-key", workspace: "claude_code", schemaVersion: 2 } };
+
+  it.each([
+    ["a top-level apiKey", { apiKey: "hch-cli", environmentUrl: "http://localhost:8000" }],
+    ["auth.apiKey", { auth: { apiKey: "hch-cli" } }],
+    ["the CLI's OAuth grant", { oauth: { accessToken: "at", refreshToken: "rt", clientId: "honcho-cli" } }],
+  ])("%s: the notice replaces 'not signed in', the key is never used, and the file outside the block is untouched", async (_n, top) => {
+    write({ ...top, hosts: { ...OTHER } });
+    const { state, lines } = await start();
+    expect(state.cfg.apiKey).toBeUndefined();
+    expect(state.cfg.baseUrl).toBe("https://api.honcho.dev");
+    expect(state.cfg.cliSignInOnly).toBe(true);
+    expect(lines().filter((l) => NOTICE.test(l))).toHaveLength(1);
+    expect(lines().join("\n")).not.toMatch(/not signed in/);
+    await vi.waitFor(() => expect(read().hosts.openclaw?.schemaVersion).toBe(2));
+    const { hosts, ...rest } = read();
+    expect(JSON.stringify(rest)).toBe(JSON.stringify(top));
+    expect(JSON.stringify(hosts.claude_code)).toBe(JSON.stringify(OTHER.claude_code));
+    expect(hosts.openclaw.apiKey).toBeUndefined();
+  });
+
+  it("no notice when OpenClaw has its own credential, or when the file has no top-level sign-in", async () => {
+    const top = { apiKey: "hch-cli" };
+    const cases: Array<[string, () => void, Record<string, unknown>]> = [
+      ["plugin-config key", () => write(top), { apiKey: "plugin-key" }],
+      ["HONCHO_API_KEY", () => { write(top); process.env.HONCHO_API_KEY = "env-key"; }, {}],
+      ["block apiKey", () => write({ ...top, hosts: { openclaw: { apiKey: "block-key", schemaVersion: 2 } } }), {}],
+      ["no top-level sign-in", () => write({ peerName: "someone" }), {}],
+    ];
+    for (const [name, setup, pluginConfig] of cases) {
+      delete process.env.HONCHO_API_KEY;
+      setup();
+      const { state, lines } = await start(pluginConfig);
+      expect(state.cfg.cliSignInOnly, name).toBe(false);
+      expect(lines().some((l) => NOTICE.test(l)), name).toBe(false);
+      expect(state.cfg.apiKey, name).not.toBe("hch-cli");
+    }
+  });
+});

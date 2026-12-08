@@ -97,7 +97,7 @@ Each setting is resolved in this order, highest first:
 
 Browser sign-in stores this plugin's own OAuth grant in `hosts.openclaw.oauth`; the gateway refreshes it before it expires. Sign-in is for Honcho cloud only; self-hosted Honcho uses an API key, or none.
 
-On its first start, 1.8.0 writes `hosts.openclaw` with the peer 1.7.0 used (`owner`), and touches nothing else in the file: not the top level, not other integrations' blocks. The honcho CLI's top-level `apiKey` is never read.
+On its first start, 1.8.0 writes `hosts.openclaw` with the peer 1.7.0 used (`owner`), and touches nothing else in the file: not the top level, not other integrations' blocks. The honcho CLI's top-level `apiKey` and sign-in are never read. If they're the only credential in the file, startup logs that OpenClaw has no key of its own and to run `openclaw honcho setup`.
 
 ### Removed in 1.8.0
 
@@ -218,7 +218,7 @@ The plugin provides 5 tools — 3 data retrieval (cheap, no LLM) and 2 interacti
 | `honcho_search_conclusions` | Data | Semantic vector search over stored conclusions. Returns raw memories ranked by relevance.      |
 | `honcho_search_messages`  | Data | Find specific messages across all sessions. Filter by sender (user/agent/all), date, metadata.   |
 | `honcho_session`         | Data | Current session history and summary. Supports semantic search within the session.               |
-| `honcho_ask`             | Q&A  | Ask Honcho a question about the person, from their own memory. `depth='quick'` for facts, `'thorough'` for synthesis. |
+| `honcho_ask`             | Q&A  | Ask Honcho a question about the person, from their own memory. `depth='quick'` for facts, `'thorough'` for synthesis; `scope` (one name or several) limits the answer to those scopes' sessions and needs a workspace-level key. |
 | `honcho_workspace_chat`  | Q&A  | Ask Honcho a question about everyone in the workspace. Opt-in via `enableWorkspaceChat`.        |
 
 ## CLI Commands

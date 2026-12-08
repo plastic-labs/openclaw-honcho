@@ -82,6 +82,11 @@ export type HonchoConfig = {
   deprecations: string[];
   /** Old env values this start copies into hosts.openclaw (already in effect for this run). */
   envTransfers: EnvTransfer[];
+  /**
+   * No credential resolved, but the shared file holds the honcho CLI's sign-in
+   * (a top-level key or grant). It is never read; startup says why.
+   */
+  cliSignInOnly: boolean;
 };
 
 /**
@@ -186,8 +191,27 @@ export function parseHonchoConfig(value: unknown, env: Env = process.env): Honch
     enableWorkspaceChat: cfg.enableWorkspaceChat === true,
     deprecations,
     envTransfers,
+    cliSignInOnly: !apiKey && hasCliSignIn(file),
   };
 }
+
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * The honcho CLI's sign-in at the top level of the shared file: `apiKey`,
+ * `auth.apiKey`, or an OAuth grant. Only detected, never read: no released
+ * openclaw-honcho used it, so using it now would start capture for users who
+ * never gave OpenClaw a key.
+ */
+export function hasCliSignIn(file: Record<string, unknown>): boolean {
+  const auth = isRecord(file.auth) ? file.auth : {};
+  const grant = isRecord(file.oauth) ? file.oauth : isRecord(auth.oauth) ? auth.oauth : undefined;
+  return Boolean(nonEmpty(file.apiKey) ?? nonEmpty(auth.apiKey) ?? (grant && nonEmpty(grant.accessToken)));
+}
+
+/** What startup logs when only the honcho CLI is signed in. */
+export const CLI_SIGN_IN_NOTICE =
+  "OpenClaw has no Honcho key of its own (the honcho CLI's sign-in in ~/.honcho/config.json isn't shared). Run `openclaw honcho setup` to sign in.";
 
 export const honchoConfigSchema = {
   parse(value: unknown): HonchoConfig {

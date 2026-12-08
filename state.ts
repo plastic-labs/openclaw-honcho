@@ -11,7 +11,7 @@ import { ensureFreshCredential, migrateHost, saveHost } from "@honcho-ai/harness
 import { createHonchoClient, setClientApiKey } from "./honcho-client.js";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
-import { HOST, LEGACY_READER, honchoConfigSchema, sharedConfigPath, type HonchoConfig } from "./config.js";
+import { CLI_SIGN_IN_NOTICE, HOST, LEGACY_READER, honchoConfigSchema, sharedConfigPath, type HonchoConfig } from "./config.js";
 import { SessionAliases, honchoSessionName, type SessionNameContext } from "./session-name.js";
 import {
   PeersPersister,
@@ -105,7 +105,9 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
     for (const note of cfg.deprecations) api.logger.warn(`[honcho] ${note}`);
     if (!cfg.apiKey && !selfHosted) {
       api.logger.warn(
-        "openclaw-honcho: not signed in. Run `openclaw honcho setup` to sign in, or set apiKey in the plugin config or HONCHO_API_KEY."
+        cfg.cliSignInOnly
+          ? `openclaw-honcho: ${CLI_SIGN_IN_NOTICE}`
+          : "openclaw-honcho: not signed in. Run `openclaw honcho setup` to sign in, or set apiKey in the plugin config or HONCHO_API_KEY."
       );
     }
     if (cfg.envTransfers.length) {
