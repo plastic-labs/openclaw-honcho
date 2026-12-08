@@ -14,8 +14,9 @@
  * - The OpenClaw session key is not part of the name; it decides scopes and
  *   session metadata only. One exception: under `session.dmScope: "main"`,
  *   OpenClaw routes every DM, from every sender on every channel, to one
- *   session (`agent:<id>:main`, one `sessionId`). Different people must never
- *   share a Honcho session, so on that key the channel and sender are added.
+ *   session (`agent:<id>:<session.mainKey>`, one `sessionId`), and under
+ *   `session.scope: "global"` every chat goes to `global`. Different people must
+ *   never share a Honcho session, so on those keys the channel and sender are added.
  *
  * Sessions written by 1.7.0 and earlier (`chat-<provider>-<agent>-<hash>`) keep their
  * messages; nothing migrates them.
@@ -30,8 +31,17 @@ import { buildSessionKey, normalizeSessionKey } from "./helpers.js";
 const MAX_LEN = 100;
 const HASH_LEN = 8;
 
-/** `agent:<agentId>:main`: OpenClaw's shared DM key under the default `dmScope: "main"`. */
-const SHARED_MAIN_KEY_RE = /^agent:[^:]+:main$/i;
+/**
+ * The parts of OpenClaw's `session` config that name its shared key: DMs go to
+ * `agent:<id>:<mainKey>` (`mainKey` defaults to `main`), and `scope: "global"`
+ * sends every chat, DMs and groups, to `global` (`canonicalizeMainSessionAlias`).
+ */
+export type SessionKeyConfig = { mainKey?: string; scope?: string } | undefined;
+
+/** OpenClaw's `normalizeMainKey`: trimmed, lowercased, `main` when empty. */
+function mainKeyOf(config: SessionKeyConfig): string {
+  return (typeof config?.mainKey === "string" ? config.mainKey.trim().toLowerCase() : "") || "main";
+}
 
 /** What identifies the conversation a hook or tool call belongs to. */
 export type SessionNameContext = {
@@ -57,9 +67,20 @@ export function sessionIdSlug(original: string): string {
   return `${slug.slice(0, MAX_LEN - HASH_LEN - 1).replace(/-+$/, "")}-${digest}`;
 }
 
-/** True for OpenClaw's shared DM key, where one session holds every sender's DMs. */
-export function isSharedMainKey(sessionKey?: string): boolean {
-  return SHARED_MAIN_KEY_RE.test(normalizeSessionKey(sessionKey));
+/** True under `session.scope: "global"`, where OpenClaw puts every chat in one `global` session. */
+export function isGlobalSessionKey(sessionKey: string | undefined, config: SessionKeyConfig): boolean {
+  return config?.scope === "global" && normalizeSessionKey(sessionKey).toLowerCase() === "global";
+}
+
+/**
+ * True for OpenClaw's shared key, where one session holds every sender's DMs:
+ * `agent:<id>:<mainKey>`, its `agent:<id>:main` alias, or `global` under global scope.
+ */
+export function isSharedMainKey(sessionKey?: string, config?: SessionKeyConfig): boolean {
+  if (isGlobalSessionKey(sessionKey, config)) return true;
+  const key = normalizeSessionKey(sessionKey).toLowerCase();
+  const match = /^agent:[^:]+:(.+)$/.exec(key);
+  return match !== null && (match[1] === "main" || match[1] === mainKeyOf(config));
 }
 
 /**
@@ -73,13 +94,14 @@ export function honchoSessionName(
   ctx: SessionNameContext,
   baseOf: (sessionId: string) => string = (id) => id,
   resolveDefaultAgentId?: () => string,
+  sessionConfig?: SessionKeyConfig,
 ): string {
   const sessionId = token(ctx.sessionId);
   if (!sessionId) return buildSessionKey({ sessionKey: ctx.sessionKey, agentId: ctx.agentId }, resolveDefaultAgentId);
   const root = baseOf(sessionId);
   const channel = token(ctx.channel).toLowerCase();
   const sender = token(ctx.senderId);
-  const perSender = isSharedMainKey(ctx.sessionKey) && channel && channel !== "unknown" && sender;
+  const perSender = isSharedMainKey(ctx.sessionKey, sessionConfig) && channel && channel !== "unknown" && sender;
   return sessionIdSlug(perSender ? `${root}-${channel}-${sender}` : root);
 }
 

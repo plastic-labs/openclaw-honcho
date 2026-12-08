@@ -50,7 +50,7 @@ export function registerContextHook(api: OpenClawPluginApi, state: PluginState):
       state.turnProvenance?.delete(turnKey);
     }
 
-    if (isSystemRun(ctx) || isMemoryRecallRun(ctx) || isGroupSession(ctx.sessionKey)) return;
+    if (isSystemRun(ctx) || isMemoryRecallRun(ctx) || isGroupSession(ctx.sessionKey, state.api.config?.session, ctx)) return;
 
     try {
       // The run's sender; the prompt parse only covers OpenClaw < 2026.8.

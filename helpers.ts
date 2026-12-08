@@ -133,9 +133,28 @@ export function isMemoryRecallRun(ctx: { sessionKey?: string }): boolean {
  * A group or channel conversation: `agent:<id>:<channel>:group:<id>` or
  * `…:channel:<id>`, as OpenClaw's routing builds them (threads keep the
  * prefix). Direct messages and the shared main key are not.
+ *
+ * Under `session.scope: "global"` every chat, DMs and groups, has the key
+ * `global`, so the key can't tell them apart. There a channel turn counts as a
+ * group unless its chat is the sender's own (`chatId === senderId`, as in a
+ * Telegram DM); a turn with no channel (the operator's TUI) is direct. That
+ * errs toward "group": a DM it can't prove direct gets no peer card, never a
+ * group that gets one.
  */
-export function isGroupSession(sessionKey?: string): boolean {
-  return /^agent:[^:]+:[^:]+:(?:[^:]+:)?(?:group|channel):/i.test(normalizeSessionKey(sessionKey));
+export function isGroupSession(
+  sessionKey?: string,
+  sessionConfig?: { scope?: string },
+  turn?: { channel?: string; messageProvider?: string; chatId?: string; senderId?: string },
+): boolean {
+  const key = normalizeSessionKey(sessionKey);
+  if (sessionConfig?.scope === "global" && key.toLowerCase() === "global") {
+    const channel = (turn?.channel ?? turn?.messageProvider ?? "").trim().toLowerCase();
+    if (!channel || channel === "unknown") return false;
+    const chatId = turn?.chatId?.trim();
+    const senderId = turn?.senderId?.trim();
+    return !(chatId && senderId && chatId === senderId);
+  }
+  return /^agent:[^:]+:[^:]+:(?:[^:]+:)?(?:group|channel):/i.test(key);
 }
 
 /** Cron/heartbeat run: machine-generated input, not a participant speaking. */

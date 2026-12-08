@@ -188,7 +188,8 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
     api,
     peersPersister,
     sessionAliases,
-    sessionName: (ctx) => honchoSessionName(ctx, sessionAliases.baseOf, resolveDefaultAgentId),
+    // Read per call: OpenClaw's `session` config names the shared key (mainKey, global scope).
+    sessionName: (ctx) => honchoSessionName(ctx, sessionAliases.baseOf, resolveDefaultAgentId, api.config?.session),
     ensureInitialized,
     getAgentPeer,
     getParticipantPeer,

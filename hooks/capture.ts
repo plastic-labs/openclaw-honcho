@@ -51,6 +51,33 @@ export async function stopObservingOthers(session: unknown): Promise<string[]> {
  *
  * Returns the number of messages saved. Exported for testability.
  */
+/**
+ * Per process: whether scope joins are off, and whether the failure was logged.
+ * A key that can't join scopes (anything below workspace level) can't for any
+ * session, so after a 401/403 the join isn't tried again until restart.
+ */
+const scopeJoin = { disabled: false, warned: false };
+
+/** Tests only: forget a previous scope-join failure. */
+export function resetScopeJoinForTest(): void {
+  scopeJoin.disabled = false;
+  scopeJoin.warned = false;
+}
+
+function warnScopeJoinFailed(api: OpenClawPluginApi, error: unknown): void {
+  const status = (error as { status?: unknown } | null)?.status;
+  const denied = status === 401 || status === 403;
+  if (denied) scopeJoin.disabled = true;
+  if (scopeJoin.warned) return;
+  scopeJoin.warned = true;
+  const reason = error instanceof Error ? error.message : String(error);
+  api.logger.warn(
+    denied
+      ? `[honcho] Sessions won't join repo/host scopes: Honcho refused (${reason}). Joining scopes needs a workspace-level key; messages are still saved.`
+      : `[honcho] Couldn't add this session to its repo/host scopes (${reason}); messages are still saved.`,
+  );
+}
+
 export async function flushMessages(
   api: OpenClawPluginApi,
   state: PluginState,
@@ -144,9 +171,17 @@ export async function flushMessages(
   const existingMeta: Record<string, unknown> =
     meta && typeof meta === "object" ? (meta as Record<string, unknown>) : {};
   // First capture: join the repo and hostname scopes while the session is empty.
-  if (!existingMeta.openclawSessionKey) {
+  // Best effort: a key below workspace level can't join scopes (401), and that
+  // must never stop the messages below from being saved.
+  if (!existingMeta.openclawSessionKey && !scopeJoin.disabled) {
     const scopes = await sessionScopes(ctx.workspaceDir);
-    if (scopes.length) session = await state.honcho.session(sessionKey, { scopes });
+    if (scopes.length) {
+      try {
+        session = await state.honcho.session(sessionKey, { scopes });
+      } catch (error) {
+        warnScopeJoinFailed(api, error);
+      }
+    }
   }
 
   // Every peer is reasoned about from its own messages; nobody models anyone else.

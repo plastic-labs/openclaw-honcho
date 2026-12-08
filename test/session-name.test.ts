@@ -45,6 +45,30 @@ describe("Honcho session names follow OpenClaw's sessionId", () => {
     expect(honchoSessionName({ sessionId: SID, sessionKey: "agent:main:telegram:direct:111", channel: "telegram", senderId: "111" })).toBe(SID);
   });
 
+  it("the shared key follows OpenClaw's session config: a custom mainKey and global scope (review on #173)", () => {
+    const name = (sessionKey: string, senderId: string | undefined, config?: { mainKey?: string; scope?: string }) =>
+      honchoSessionName({ sessionId: SID, sessionKey, channel: senderId ? "telegram" : undefined, senderId }, (id) => id, undefined, config);
+
+    // session.mainKey: "mykey" → the shared DM key is agent:main:mykey.
+    const mainKey = { mainKey: "MyKey" };
+    expect(name("agent:main:mykey", "111", mainKey)).toBe(`${SID}-telegram-111`);
+    expect(name("agent:main:mykey", "222", mainKey)).toBe(`${SID}-telegram-222`);
+    // Its `main` alias still counts, and a non-shared key is untouched.
+    expect(name("agent:main:main", "111", mainKey)).toBe(`${SID}-telegram-111`);
+    expect(name("agent:main:telegram:direct:111", "111", mainKey)).toBe(SID);
+
+    // session.scope: "global" → every chat is `global`.
+    const global = { scope: "global" };
+    expect(name("global", "111", global)).toBe(`${SID}-telegram-111`);
+    expect(name("global", "222", global)).toBe(`${SID}-telegram-222`);
+    expect(name("global", undefined, global)).toBe(SID); // operator, no sender
+    // `global` without global scope is just a key.
+    expect(name("global", "111")).toBe(SID);
+
+    // Default config: the literal `main` key still splits.
+    expect(name("agent:main:main", "111")).toBe(`${SID}-telegram-111`);
+  });
+
   it("/new and /reset rotate the sessionId, so the conversation moves to a new session", () => {
     const before = honchoSessionName({ sessionId: SID, sessionKey: "agent:main:telegram:direct:111" });
     const after = honchoSessionName({ sessionId: "a1b2c3d4-0000-4000-8000-000000000001", sessionKey: "agent:main:telegram:direct:111" });

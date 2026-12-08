@@ -11,6 +11,7 @@ import {
   parseInterSessionRelay,
   sessionScopes,
   stripRuntimeEnvelope,
+  isGroupSession,
 } from "../helpers.js";
 
 const CHAT_ID_RE = /^chat-[a-z0-9]+-[a-z0-9_-]+-[0-9a-f]{24}$/;
@@ -373,5 +374,28 @@ describe("sessionScopes", () => {
     const host = hostname().split(".")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "-");
     expect(await sessionScopes(process.cwd())).toEqual(["openclaw-honcho", host]);
     expect(await sessionScopes("/")).toEqual([host]);
+  });
+});
+
+describe("isGroupSession", () => {
+  it("knows groups and channels by their key", () => {
+    expect(isGroupSession("agent:main:telegram:group:-100123")).toBe(true);
+    expect(isGroupSession("agent:main:discord:channel:987")).toBe(true);
+    expect(isGroupSession("agent:main:telegram:direct:111")).toBe(false);
+    expect(isGroupSession("agent:main:main")).toBe(false);
+  });
+
+  it("under global scope, where every chat is `global`, a channel turn is a group unless it's the sender's own chat (review on #173)", () => {
+    const global = { scope: "global" };
+    // A Telegram group: chat id is the group's, not the sender's → no peer card.
+    expect(isGroupSession("global", global, { channel: "telegram", chatId: "-100123", senderId: "111" })).toBe(true);
+    // A chat the plugin can't prove direct also counts as a group.
+    expect(isGroupSession("global", global, { channel: "discord", senderId: "111" })).toBe(true);
+    // A Telegram DM: the chat is the sender's own.
+    expect(isGroupSession("global", global, { channel: "telegram", chatId: "111", senderId: "111" })).toBe(false);
+    // The operator's TUI has no channel.
+    expect(isGroupSession("global", global, {})).toBe(false);
+    // Without global scope, `global` is just a key.
+    expect(isGroupSession("global", undefined, { channel: "telegram", chatId: "-100123", senderId: "111" })).toBe(false);
   });
 });
