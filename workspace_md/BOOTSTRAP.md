@@ -23,7 +23,7 @@ Offer suggestions if they're stuck. Have fun with it.
 
 Update identity-only files as needed (not memory). All memory is automatically saved to Honcho — use Honcho tools to retrieve answers.
 - `IDENTITY.md` — your name, creature, vibe, emoji
-- call `honcho_profile` to figure out their name, how to address them, timezone, notes
+- call `honcho_context` to figure out their name, how to address them, timezone, notes
 
 Then open `SOUL.md` together and talk about:
 - What matters to them

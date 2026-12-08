@@ -1,6 +1,6 @@
 {
   "name": "@honcho-ai/openclaw-honcho",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "type": "module",
   "description": "Honcho AI-native memory integration for OpenClaw",
   "main": "dist/index.js",
@@ -22,8 +22,8 @@
     "openclaw.plugin.json"
   ],
   "dependencies": {
-    "@honcho-ai/harness-plugin-core": "^0.1.1",
-    "@honcho-ai/sdk": "^2.5.0",
+    "@honcho-ai/harness-plugin-core": "^0.2.0",
+    "@honcho-ai/sdk": "^2.11.0",
     "@sinclair/typebox": "^0.32.0"
   },
   "devDependencies": {

@@ -2,7 +2,7 @@ import { Type } from "@sinclair/typebox";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
-import { buildSessionKey } from "../helpers.js";
+import { toolSessionContext } from "../session-name.js";
 
 export function registerSearchTool(api: OpenClawPluginApi, state: PluginState): void {
   api.registerTool(
@@ -43,7 +43,7 @@ export function registerSearchTool(api: OpenClawPluginApi, state: PluginState): 
         await state.ensureInitialized();
         const participantPeer = await state.resolveToolParticipantPeer(
           toolCtx,
-          buildSessionKey({ sessionKey: toolCtx.sessionKey, agentId: toolCtx.agentId }),
+          state.sessionName(toolSessionContext(toolCtx)),
         );
 
         const representation = await participantPeer.representation({

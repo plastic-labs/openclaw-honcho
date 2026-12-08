@@ -2,7 +2,7 @@ import { Type } from "@sinclair/typebox";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
-import { buildSessionKey, peerRecallOptions } from "../helpers.js";
+import { toolSessionContext } from "../session-name.js";
 
 export function registerAskTool(api: OpenClawPluginApi, state: PluginState): void {
   api.registerTool(
@@ -33,21 +33,12 @@ export function registerAskTool(api: OpenClawPluginApi, state: PluginState): voi
         };
 
         await state.ensureInitialized();
-        const agentPeer = await state.getAgentPeer(toolCtx.agentId);
-        const sessionKey = buildSessionKey({
-          sessionKey: toolCtx.sessionKey,
-          agentId: toolCtx.agentId,
-        });
+        const sessionKey = state.sessionName(toolSessionContext(toolCtx));
         const participantPeer = await state.resolveToolParticipantPeer(toolCtx, sessionKey);
 
         const reasoningLevel = depth === "thorough" ? "high" : "low";
-        // The model decides when to call this, not a person, so it follows the
-        // `ask` boundary rather than the explicit-tool one.
-        const answer = await agentPeer.chat(query, {
-          target: participantPeer,
-          reasoningLevel,
-          ...peerRecallOptions(state.cfg.recall.ask, state.cfg.recall.scopeName, sessionKey),
-        });
+        // The participant's own view of themselves, not the agent's view of them.
+        const answer = await participantPeer.chat(query, { reasoningLevel });
 
         return {
           content: [{ type: "text", text: answer! }],

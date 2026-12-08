@@ -51,7 +51,6 @@ export type HonchoClientOptions = {
   apiKey?: string;
   baseUrl?: string;
   workspaceId: string;
-  timeoutMs?: number;
 };
 
 export function createHonchoClient(options: HonchoClientOptions): Honcho {
@@ -59,7 +58,6 @@ export function createHonchoClient(options: HonchoClientOptions): Honcho {
     apiKey: options.apiKey,
     baseURL: options.baseUrl,
     workspaceId: options.workspaceId,
-    timeout: options.timeoutMs,
     defaultHeaders: telemetryHeaders(telemetryIdentity()),
   });
 }
@@ -69,4 +67,13 @@ export function refreshTelemetryHeaders(honcho: Honcho, model: string): void {
   const headers = (honcho as unknown as { http?: { defaultHeaders?: Record<string, string> } })
     .http?.defaultHeaders;
   if (headers) setTelemetryHeaders(headers, telemetryIdentity(model));
+}
+
+/**
+ * Point a long-lived client at a new token (an OAuth refresh supersedes the old
+ * one). Sessions and peers share the client's HTTP object, so they pick it up.
+ */
+export function setClientApiKey(honcho: Honcho, apiKey: string | undefined): void {
+  const http = (honcho as unknown as { http?: { apiKey?: string } }).http;
+  if (http) http.apiKey = apiKey || undefined;
 }

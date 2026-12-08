@@ -96,14 +96,20 @@ describe("tools read the requester's own memory", () => {
     const alice = peers.get("111")!;
     const bob = peers.get("222")!;
     expect(session.context.mock.calls[0][0].peerTarget.id).toBe("111");
-    expect(peers.get("agent-main")!.chat.mock.calls[0][1].target.id).toBe("111");
+    // The user's own view: no agent perspective, no `target`.
+    expect(session.context.mock.calls[0][0]).not.toHaveProperty("peerPerspective");
+    expect(alice.chat).toHaveBeenCalledTimes(1);
+    expect(alice.chat.mock.calls[0][0]).toBe("q");
+    expect(alice.chat.mock.calls[0][1]).not.toHaveProperty("target");
+    expect(bob.chat).not.toHaveBeenCalled();
     expect(alice.card).toHaveBeenCalled();
     expect(alice.representation).toHaveBeenCalled();
     expect(alice.search).toHaveBeenCalled();
     expect(bob.card).not.toHaveBeenCalled();
     expect(bob.representation).not.toHaveBeenCalled();
     expect(bob.search).not.toHaveBeenCalled();
-    expect([...peers.keys()].sort()).toEqual(["111", "222", "agent-main", "owner"]);
+    // No tool needs the agent peer any more: none reads from its perspective.
+    expect([...peers.keys()].sort()).toEqual(["111", "222", "owner"]);
   });
 
   it("an operator turn from the TUI reads owner, where capture files it", async () => {

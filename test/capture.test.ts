@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { honchoSessionName, provenanceKey, type SessionNameContext } from "../session-name.js";
 import { flushMessages } from "../hooks/capture.js";
 import type { PluginState } from "../state.js";
 
@@ -54,6 +55,8 @@ function createMockState(): { state: PluginState; session: SessionStub } {
     getAgentPeer: vi.fn(async () => agentPeer),
     getParticipantPeer: vi.fn(async () => ownerPeer),
     resolveDefaultAgentId: vi.fn(() => "main"),
+    sessionAliases: { rootOf: (id: string) => id, record: vi.fn() },
+    sessionName: (c: SessionNameContext) => honchoSessionName(c),
   } as unknown as PluginState;
 
   return { state, session };
@@ -127,19 +130,19 @@ describe("flushMessages metadata", () => {
     expect(session.metadata.participantSenderId).toBe("U-bob");
   });
 
-  it("classifies cron and subagent sessions in the metadata block", async () => {
+  it("never saves cron runs, and classifies subagent sessions in the metadata block", async () => {
     {
+      // Cron runs are never saved, so they never get a metadata block.
       const { state, session } = createMockState();
-      // Cron runs are dropped by default; this test is about classification.
-      (state.cfg as { captureSystemRuns: boolean }).captureSystemRuns = true;
       const api = { logger: loggerStub() } as never;
-      await flushMessages(
+      const saved = await flushMessages(
         api,
         state,
         [{ role: "user", content: "tick", timestamp: 1 }],
         { sessionKey: "agent:main:cron:nightly:run:7", agentId: "main" },
       );
-      expect(session.metadata.sessionClass).toBe("cron");
+      expect(saved).toBe(0);
+      expect(session.setMetadata).not.toHaveBeenCalled();
     }
     {
       const { state, session } = createMockState();

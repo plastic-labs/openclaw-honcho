@@ -4,8 +4,38 @@ All notable changes to `@honcho-ai/openclaw-honcho` will be documented in this f
 
 ## [Unreleased]
 
+## [1.8.0] - Unreleased
+
+This release changes how Honcho sessions are named, removes several settings, and moves configuration to the shared `hosts.openclaw` block; read **Changed** and **Removed** before upgrading. It also ships everything merged since 1.7.0.
+
 ### Added
-- **`peerName` config option (opt-in)**: The owner peer id was hardcoded to `owner`. Set `peerName` in the plugin config, `HONCHO_PEER_NAME`, or `hosts.openclaw.peerName` in `~/.honcho/config.json` to share one user representation with another Honcho integration in the same workspace. The shared root `peerName` and `$USER` are not used, so nothing changes unless you set one of these. It applies to CLI runs, migration, capture and unknown senders under the `owner` policy.
+- **Browser sign-in (OAuth) in `openclaw honcho setup`**: Sign in to Honcho cloud with a device code, paste an API key, or point at a self-hosted server. The grant is this plugin's own (client `openclaw-honcho`), stored in `hosts.openclaw.oauth` in `~/.honcho/config.json`, and the gateway refreshes it before it expires. `setup` also asks for your name in Honcho and says which name your other Honcho tools use.
+- **`hosts.openclaw` in `~/.honcho/config.json`**: The plugin reads its block in the file every Honcho integration shares (`apiKey` or `oauth`, `peerName`, `workspace`, `baseUrl`), below the OpenClaw plugin config and `HONCHO_*`. On first start it writes the peer 1.7.0 used (`owner`) into the block, through `@honcho-ai/harness-plugin-core` 0.2's migration, and touches nothing else in the file. The top-level key honcho-cli writes is not read.
+- **Scopes**: Each new Honcho session joins this machine's hostname scope and, when the agent's workspace is in a git repository, the repository's scope.
+- **`honcho_workspace_chat` (#160)**: An opt-in tool, off unless `enableWorkspaceChat` is `true`, that asks Honcho across every peer and session in the workspace. Anyone who can message the agent can call it.
+- **`peerName` config option (#168)**: The owner peer id was hardcoded to `owner`. Set `peerName` in the plugin config, `HONCHO_PEER_NAME`, or `hosts.openclaw.peerName` to share one user representation with another Honcho integration in the same workspace.
+
+### Changed
+- **Honcho sessions are named by OpenClaw's session id (#149, #157)**: one rule on every surface (CLI, TUI, Telegram, Discord and the rest), as the other Honcho plugins do. `/new`, `/reset`, `/resume` and the daily/idle resets move the conversation to a new Honcho session: a new `sessionId` where OpenClaw mints one, and `<sessionId>-r<n>` where it resets in place and keeps the id (2026.9.x). Compaction keeps the current session, even when it rotates the `sessionId`. The OpenClaw session key is no longer part of the name. Under `session.dmScope: "main"`, where OpenClaw puts every sender's DMs in one session, each sender gets their own Honcho session (`<sessionId>-<channel>-<senderId>`), so two people DMing the bot never share one. **The ids change:** sessions written by 1.7.0 and earlier (`chat-<provider>-<agent>-<hash>`) keep their messages and are not migrated; new messages go to the new ids. Peer representations are workspace-wide, so what Honcho knows about a person carries over.
+- **No per-turn `session.context()`**: Before every prompt the plugin used to fetch the peer card, representation and session summary. Now the Honcho directives sit in the memory prompt section, and in one-on-one chats the person's peer card is fetched once per session and re-added from memory on later turns, with no Honcho call. Group chats get no peer card. Recall is on demand, through the tools.
+- **Every peer observes only itself**: Owner, participants and agent all join sessions with `observeMe: true, observeOthers: false`. `honcho_ask`, `honcho_session` and `openclaw honcho ask` read the person's own view instead of the agent's view of them (`openclaw honcho ask` drops `--agent`).
+- **Tools read only the requester's own memory (#158)**: `honcho_session`, `honcho_context`, `honcho_search_conclusions`, `honcho_ask` and `honcho_search_messages` target the sender OpenClaw reports for the tool call (`owner` for operator turns), not whoever spoke last in the channel.
+- **Long messages are chunked, never lost**: A message over Honcho's 25,000-character limit is saved as `[Part i/N]` parts. Before, one oversized message failed the whole turn with a 422 (#171).
+- **`HONCHO_WORKSPACE` replaces `HONCHO_WORKSPACE_ID`**, which is still read, with a deprecation warning; a later release drops it.
+- Requires `@honcho-ai/harness-plugin-core` ^0.2.0 and `@honcho-ai/sdk` ^2.11.0.
+
+### Removed
+- **Settings `timeoutMs`, `ownerObserveOthers`, `crossSessionSearch`, `enableMemoryCompatibilityTools`, `captureSystemRuns` and `recall`**, and `HONCHO_TIMEOUT_MS`. An existing config that sets them still loads; the gateway logs one line for each, with the command that removes it.
+- **Cron, heartbeat and internal-system runs are never saved**, with no setting to save them: the user didn't write those messages.
+- **The legacy `memory_search` / `memory_get` aliases** and the memory-search runtime behind them. OpenClaw's memory-core owns those names.
+- **The `about` argument on the tools (#158)**: The model can no longer point a tool at another participant.
+
+### Fixed
+- **OpenClaw runtime envelopes are no longer saved as the user's words (#171)**: On CLI backends the user message carried `OpenClaw runtime context:` blocks, `⟦openclaw:ctx⟧` blocks, delivery hints, exec-completion notices and history-gap notes, which the deriver turned into "facts". They are stripped; text without them is unchanged.
+- **Inter-session relays are filed under the sending agent (#171)**: Text another agent routed in (`[Inter-session message] … isUser=false`) was saved as the human's. It now goes under that agent's peer, or is skipped when the header names no agent.
+- **Active-memory recall runs are no longer saved (#161, #165)**: OpenClaw's recall lookups were stored as messages from `owner`, each in a new Honcho session.
+- **Tool calls no longer create empty peers (#158)**: A name the model picked up from the prompt used to mint a new peer beside the real one.
+- **Honcho tools return their results in Code Mode (#164)**: Code Mode hands the model only a tool's `details`, which held counts, so every tool looked like it succeeded with nothing in it. `details` now carries the result too.
 
 ## [1.7.0] - 2026-09-28
 
