@@ -86,15 +86,20 @@ The `install.js` script runs on `pnpm install` / `npm install` and:
 
 Files are archived *before* being overwritten to prevent data loss.
 
-### Publishing
+### Releases
 
-The package is configured for npm publishing:
+Maintainers cut releases from the `Release` workflow, which takes the version as a dispatch input:
 
 ```bash
-pnpm publish
+gh workflow run release.yml -f version=1.9.0
 ```
 
-`prepublishOnly` automatically runs `pnpm build` before publishing.
+The workflow builds and tests the plugin, stamps the version into `package.json`, and stages it on npm through trusted publishing. No npm token is stored anywhere, and nothing in the repo needs a version bump. A staged version is not installable until a maintainer approves it with 2FA:
+
+1. Wait for npm's malware scan to finish, then approve the staged version in the package's Staged Packages tab on npmjs.com, or run `npm stage list` and `npm stage approve <id>`.
+2. Publish the draft GitHub Release `v1.9.0` that the workflow created. This creates the tag on the commit that was staged, and the `Publish to ClawHub` workflow then publishes the same version to ClawHub from that tag.
+
+If the stage is rejected, delete the draft release. Prerelease versions (`1.9.0-rc.1`) stage under the `next` dist-tag and are not published to ClawHub. Re-dispatching a version that is already on npm only fills in a missing draft release. If the draft was published before the npm approval, re-run the `Publish to ClawHub` run once the version is live. Release notes come from the version's `## [x.y.z]` section in `CHANGELOG.md`.
 
 ## Code Style
 

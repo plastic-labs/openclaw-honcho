@@ -3,6 +3,10 @@
   "version": "1.8.0",
   "type": "module",
   "description": "Honcho AI-native memory integration for OpenClaw",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/plastic-labs/openclaw-honcho.git"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
