@@ -4,11 +4,15 @@
  * PluginState object that gets passed to every module.
  */
 
+import { existsSync } from "node:fs";
+import * as path from "node:path";
 import { Honcho, type Peer } from "@honcho-ai/sdk";
-import { createHonchoClient } from "./honcho-client.js";
+import { ensureFreshCredential, migrateHost, saveHost } from "@honcho-ai/harness-plugin-core";
+import { createHonchoClient, setClientApiKey } from "./honcho-client.js";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
-import { honchoConfigSchema, type HonchoConfig } from "./config.js";
+import { CLI_SIGN_IN_NOTICE, HOST, LEGACY_READER, honchoConfigSchema, sharedConfigPath, type HonchoConfig } from "./config.js";
+import { SessionAliases, honchoSessionName, type SessionNameContext } from "./session-name.js";
 import {
   PeersPersister,
   loadPeersFileSync,
@@ -60,8 +64,13 @@ export type PluginState = {
   lastAgentModel?: string;
   initialized: boolean;
   api: OpenClawPluginApi;
+  /** Refresh an OAuth token near expiry, then initialize once. Call before every batch of Honcho requests. */
   ensureInitialized: () => Promise<void>;
   getAgentPeer: (agentId?: string) => Promise<Peer>;
+  /** sessionIds compaction rotated → the conversation's first sessionId. */
+  sessionAliases: SessionAliases;
+  /** The Honcho session id for a hook or tool call (see session-name.ts). */
+  sessionName: (ctx: SessionNameContext) => string;
   /** Sender_id → Honcho peer_id map, backed by ~/.honcho/openclaw-peers.json.
    * Unknown senders are auto-seeded to OWNER_ID; the user hand-edits the file
    * to split specific senders off to their own peer IDs. */
@@ -79,25 +88,87 @@ export type PluginState = {
   resolveDefaultAgentId: () => string;
 };
 
+/** Logged once per process: register() runs once per workspace. */
+let loggedStartupNotes = false;
+
+/** Refresh again this long before an OAuth access token expires. */
+const REFRESH_AHEAD_S = 120;
+
 export function createPluginState(api: OpenClawPluginApi): PluginState {
   const cfg = honchoConfigSchema.parse(api.pluginConfig);
 
   const selfHosted = !isManagedHonchoCloud(cfg.baseUrl);
+  const sharedPath = sharedConfigPath();
 
-  if (!cfg.apiKey && !selfHosted) {
-    api.logger.warn(
-      "openclaw-honcho: No API key configured. Set apiKey in plugin config, HONCHO_API_KEY, or apiKey in ~/.honcho/config.json."
-    );
+  if (!loggedStartupNotes) {
+    loggedStartupNotes = true;
+    for (const note of cfg.deprecations) api.logger.warn(`[honcho] ${note}`);
+    if (!cfg.apiKey && !selfHosted) {
+      api.logger.warn(
+        cfg.cliSignInOnly
+          ? `openclaw-honcho: ${CLI_SIGN_IN_NOTICE}`
+          : "openclaw-honcho: not signed in. Run `openclaw honcho setup` to sign in, or set apiKey in the plugin config or HONCHO_API_KEY."
+      );
+    }
+    if (cfg.envTransfers.length) {
+      // Old env names, copied once into hosts.openclaw (creating the file if
+      // needed). saveHost also applies the 1.7.0 migration below.
+      const patch = Object.fromEntries(cfg.envTransfers.map((t) => [t.field, t.value]));
+      void saveHost(sharedPath, HOST, patch, LEGACY_READER)
+        .then(() => {
+          const moved = cfg.envTransfers.map((t) => `${t.old}=${t.value} → hosts.${HOST}.${t.field}`).join(", ");
+          const names = cfg.envTransfers.map((t) => t.old).join(", ");
+          api.logger.info(
+            `[honcho] Moved your Honcho settings into hosts.${HOST} in ${sharedPath}: ${moved}. ` +
+              `${names} is no longer read; you can delete it.`,
+          );
+        })
+        .catch((error) => api.logger.warn(`[honcho] could not save your settings to ${sharedPath}: ${error}`));
+    } else if (existsSync(sharedPath)) {
+      // Copy what 1.7.0 used (the `owner` peer) into hosts.openclaw, once. Only
+      // when the shared file exists: reading already resolves the same values.
+      void migrateHost(sharedPath, HOST, [], LEGACY_READER)
+        .then((changed) => {
+          if (changed.length) api.logger.info(`[honcho] Moved your Honcho settings into hosts.${HOST} in ${sharedPath}.`);
+        })
+        .catch((error) => api.logger.debug?.(`[honcho] config migration skipped: ${error}`));
+    }
   }
 
   const honcho = createHonchoClient({
     apiKey: cfg.apiKey,
     baseUrl: cfg.baseUrl,
     workspaceId: cfg.workspaceId,
-    timeoutMs: cfg.timeoutMs,
   });
 
+  // OAuth access tokens expire; a gateway outlives them. Refresh shortly before.
+  let tokenExpiresAt = 0;
+  let warnedReauth = false;
+  async function refreshCredential(): Promise<void> {
+    if (cfg.credentialSource !== "oauth") return;
+    if (tokenExpiresAt - Date.now() / 1000 > REFRESH_AHEAD_S) return;
+    const cred = await ensureFreshCredential({
+      host: HOST,
+      baseUrl: cfg.baseUrl,
+      path: sharedPath,
+      legacy: LEGACY_READER,
+    }).catch(() => null);
+    if (!cred) return;
+    tokenExpiresAt = cred.expiresAt ?? 0;
+    if (cred.token !== cfg.apiKey) {
+      cfg.apiKey = cred.token;
+      setClientApiKey(honcho, cred.token);
+    }
+    if (cred.reauthRequired && !warnedReauth) {
+      warnedReauth = true;
+      api.logger.warn("[honcho] Your Honcho sign-in has expired. Run `openclaw honcho setup` to sign in again.");
+    }
+  }
+
   const peersFilePath = resolvePeersFilePath();
+  const sessionAliases = new SessionAliases(
+    path.join(path.dirname(peersFilePath), "openclaw-session-aliases.json"),
+  );
   const peersPersister = new PeersPersister(
     peersFilePath,
     loadPeersFileSync(peersFilePath),
@@ -118,6 +189,9 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
     initialized: false,
     api,
     peersPersister,
+    sessionAliases,
+    // Read per call: OpenClaw's `session` config names the shared key (mainKey, global scope).
+    sessionName: (ctx) => honchoSessionName(ctx, sessionAliases.baseOf, resolveDefaultAgentId, api.config?.session),
     ensureInitialized,
     getAgentPeer,
     getParticipantPeer,
@@ -135,6 +209,7 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
   }
 
   async function ensureInitialized(): Promise<void> {
+    await refreshCredential();
     if (state.initialized) return;
     if (initPromise) return initPromise;
     initPromise = doInit();

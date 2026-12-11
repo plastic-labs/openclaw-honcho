@@ -2,7 +2,7 @@ import { Type } from "@sinclair/typebox";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
-import { buildSessionKey } from "../helpers.js";
+import { toolSessionContext } from "../session-name.js";
 
 export function registerContextTool(api: OpenClawPluginApi, state: PluginState): void {
   api.registerTool(
@@ -29,7 +29,7 @@ export function registerContextTool(api: OpenClawPluginApi, state: PluginState):
         await state.ensureInitialized();
         const participantPeer = await state.resolveToolParticipantPeer(
           toolCtx,
-          buildSessionKey({ sessionKey: toolCtx.sessionKey, agentId: toolCtx.agentId }),
+          state.sessionName(toolSessionContext(toolCtx)),
         );
 
         if (detail === "card") {

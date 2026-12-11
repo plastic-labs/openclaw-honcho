@@ -2,16 +2,44 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
 import {
-  buildSessionKey,
   classifySession,
   isSubagentSession,
+  isMemoryRecallRun,
   isSystemRun,
   normalizeSessionKey,
   extractMessages,
   extractSenderId,
   getRawContent,
+  parseInterSessionRelay,
+  agentIdOfSessionKey,
+  sessionScopes,
 } from "../helpers.js";
+import type { Peer } from "@honcho-ai/sdk";
+import { hookSessionContext, provenanceKey } from "../session-name.js";
 import { subagentParentMap } from "./subagent.js";
+
+/** Session metadata mark: every member observes only itself (1.8.0). */
+export const PEER_OBSERVATION = "own";
+
+type SessionWithPeers = {
+  peers(): Promise<Array<{ id: string }>>;
+  getPeerConfiguration(peer: string): Promise<{ observeMe?: boolean | null; observeOthers?: boolean | null }>;
+  setPeerConfiguration(peer: string, config: { observeMe?: boolean; observeOthers?: boolean }): Promise<void>;
+};
+
+/** Set observeOthers false for every member of a session that still has it on. */
+export async function stopObservingOthers(session: unknown): Promise<string[]> {
+  const s = session as SessionWithPeers;
+  const changed: string[] = [];
+  for (const peer of await s.peers()) {
+    const cfg = await s.getPeerConfiguration(peer.id);
+    if (cfg.observeOthers) {
+      await s.setPeerConfiguration(peer.id, { observeMe: cfg.observeMe ?? true, observeOthers: false });
+      changed.push(peer.id);
+    }
+  }
+  return changed;
+}
 
 /**
  * Save the current turn: the last user-role message and everything after it.
@@ -23,6 +51,33 @@ import { subagentParentMap } from "./subagent.js";
  *
  * Returns the number of messages saved. Exported for testability.
  */
+/**
+ * Per process: whether scope joins are off, and whether the failure was logged.
+ * A key that can't join scopes (anything below workspace level) can't for any
+ * session, so after a 401/403 the join isn't tried again until restart.
+ */
+const scopeJoin = { disabled: false, warned: false };
+
+/** Tests only: forget a previous scope-join failure. */
+export function resetScopeJoinForTest(): void {
+  scopeJoin.disabled = false;
+  scopeJoin.warned = false;
+}
+
+function warnScopeJoinFailed(api: OpenClawPluginApi, error: unknown): void {
+  const status = (error as { status?: unknown } | null)?.status;
+  const denied = status === 401 || status === 403;
+  if (denied) scopeJoin.disabled = true;
+  if (scopeJoin.warned) return;
+  scopeJoin.warned = true;
+  const reason = error instanceof Error ? error.message : String(error);
+  api.logger.warn(
+    denied
+      ? `[honcho] Sessions won't join repo/host scopes: Honcho refused (${reason}). Joining scopes needs a workspace-level key; messages are still saved.`
+      : `[honcho] Couldn't add this session to its repo/host scopes (${reason}); messages are still saved.`,
+  );
+}
+
 export async function flushMessages(
   api: OpenClawPluginApi,
   state: PluginState,
@@ -36,6 +91,8 @@ export async function flushMessages(
     senderId?: string;
     trigger?: string;
     inputProvenance?: { kind?: string; sourceSessionKey?: string };
+    /** The agent's workspace directory; its git repo names a scope. */
+    workspaceDir?: string;
   },
 ): Promise<number> {
   if (!messages?.length) return 0;
@@ -52,15 +109,16 @@ export async function flushMessages(
   const turn = messages.slice(turnStart);
 
   const agentId = ctx.agentId ?? state.resolveDefaultAgentId();
-  const sessionKey = buildSessionKey({ sessionKey: ctx.sessionKey, agentId });
   const openclawSessionKey = normalizeSessionKey(ctx.sessionKey);
   const sessionClass = classifySession(openclawSessionKey);
   const isSubagent = isSubagentSession(ctx);
   const parentAgentId = isSubagent ? subagentParentMap.get(ctx.sessionKey ?? "") : undefined;
 
-  // Cron/heartbeat runs are machine text; drop them unless configured.
-  const provenance = state.turnProvenance?.get(sessionKey) ?? ctx.inputProvenance;
-  if (!state.cfg.captureSystemRuns && isSystemRun(ctx, provenance?.kind)) return 0;
+  // Cron, heartbeat and internal-system runs are machine text the user never wrote.
+  const provenance = state.turnProvenance?.get(provenanceKey(ctx)) ?? ctx.inputProvenance;
+  if (isSystemRun(ctx, provenance?.kind)) return 0;
+  // Active-memory recall prompts are lookups, never a participant speaking (#161).
+  if (isMemoryRecallRun(ctx)) return 0;
 
   await state.ensureInitialized();
   const agentPeer = await state.getAgentPeer(agentId);
@@ -79,8 +137,20 @@ export async function flushMessages(
   const senderId =
     (typeof ctx.senderId === "string" && ctx.senderId.length > 0 ? ctx.senderId : undefined) ??
     extractSenderId(getRawContent(turn[0]));
+  // Named by OpenClaw's sessionId; senders on the shared DM key get their own (session-name.ts).
+  const sessionKey = state.sessionName(hookSessionContext({ ...ctx, agentId }, senderId));
 
   const participantPeer = sourceAgentPeer ?? (await state.getParticipantPeer(senderId));
+
+  // Relays from another agent's session (CLI runs carry only the text header):
+  // filed under that agent's peer, never the human's (#171).
+  const relayPeers = new Map<string, Peer>();
+  for (const m of turn) {
+    if ((m as { role?: unknown })?.role !== "user") continue;
+    const relay = parseInterSessionRelay(getRawContent(m));
+    const relayAgent = relay && !relay.isUser ? agentIdOfSessionKey(relay.sourceSession) : undefined;
+    if (relayAgent && !relayPeers.has(relayAgent)) relayPeers.set(relayAgent, await state.getAgentPeer(relayAgent));
+  }
 
   const extracted = extractMessages(
     turn,
@@ -89,28 +159,49 @@ export async function flushMessages(
     state.cfg.noisePatterns,
     undefined,
     () => senderId,
+    (relay) => {
+      const id = agentIdOfSessionKey(relay.sourceSession);
+      return id ? relayPeers.get(id) : undefined;
+    },
   );
   if (extracted.length === 0) return 0;
 
-  const session = await state.honcho.session(sessionKey);
+  let session = await state.honcho.session(sessionKey);
   const meta = await session.getMetadata();
   const existingMeta: Record<string, unknown> =
     meta && typeof meta === "object" ? (meta as Record<string, unknown>) : {};
-
-  const peerConfigs: Array<[string, { observeMe: boolean; observeOthers: boolean }]> = [
-    [state.cfg.peerName, { observeMe: true, observeOthers: state.cfg.ownerObserveOthers }],
-    [agentPeer.id, { observeMe: true, observeOthers: true }],
-  ];
-  if (participantPeer.id !== state.cfg.peerName && participantPeer.id !== agentPeer.id) {
-    peerConfigs.push([
-      participantPeer.id,
-      sourceAgentPeer
-        ? { observeMe: true, observeOthers: true }
-        : { observeMe: true, observeOthers: state.cfg.ownerObserveOthers },
-    ]);
+  // First capture: join the repo and hostname scopes while the session is empty.
+  // Best effort: a key below workspace level can't join scopes (401), and that
+  // must never stop the messages below from being saved.
+  if (!existingMeta.openclawSessionKey && !scopeJoin.disabled) {
+    const scopes = await sessionScopes(ctx.workspaceDir);
+    if (scopes.length) {
+      try {
+        session = await state.honcho.session(sessionKey, { scopes });
+      } catch (error) {
+        warnScopeJoinFailed(api, error);
+      }
+    }
   }
-  if (parentPeer) peerConfigs.push([parentPeer.id, { observeMe: false, observeOthers: true }]);
+
+  // Every peer is reasoned about from its own messages; nobody models anyone else.
+  const own = { observeMe: true, observeOthers: false };
+  const peerConfigs: Array<[string, { observeMe: boolean; observeOthers: boolean }]> = [
+    [state.cfg.peerName, own],
+    [agentPeer.id, own],
+  ];
+  for (const peer of [participantPeer, ...relayPeers.values()]) {
+    if (!peerConfigs.some(([id]) => id === peer.id)) peerConfigs.push([peer.id, own]);
+  }
+  if (parentPeer && !peerConfigs.some(([id]) => id === parentPeer.id)) {
+    peerConfigs.push([parentPeer.id, { observeMe: false, observeOthers: false }]);
+  }
   await session.addPeers(peerConfigs);
+  // addPeers leaves an existing member's flags alone, so a session 1.7.0 or earlier saved to
+  // keeps its agent observing everyone. Turn that off once, for every member.
+  if (existingMeta.openclawSessionKey && existingMeta.peerObservation !== PEER_OBSERVATION) {
+    await stopObservingOthers(session);
+  }
 
   // Honcho rejects >100 messages per request.
   for (let i = 0; i < extracted.length; i += 100) {
@@ -123,8 +214,9 @@ export async function flushMessages(
     openclawSessionKey,
     sessionClass,
     ...(ctx.messageProvider ? { messageProvider: ctx.messageProvider } : {}),
-    ...(ctx.sessionId ? { lastSessionId: ctx.sessionId } : {}),
+    ...(ctx.sessionId ? { openclawSessionId: state.sessionAliases.rootOf(ctx.sessionId), lastSessionId: ctx.sessionId } : {}),
     ...(isSubagent ? { isSubagent: true, ...(parentPeer ? { parentPeerId: parentPeer.id } : {}) } : {}),
+    peerObservation: PEER_OBSERVATION,
     // Last human sender; tools use it to resolve the session's participant peer.
     ...(senderId && !sourceAgentPeer ? { participantSenderId: senderId } : {}),
   });
@@ -147,11 +239,7 @@ export function registerCaptureHook(api: OpenClawPluginApi, state: PluginState):
         if (anyError.body) api.logger.error(`[honcho] Body: ${JSON.stringify(anyError.body)}`);
       }
     } finally {
-      const sessionKey = buildSessionKey(
-        { sessionKey: ctx.sessionKey, agentId: ctx.agentId },
-        state.resolveDefaultAgentId,
-      );
-      state.turnProvenance?.delete(sessionKey);
+      state.turnProvenance?.delete(provenanceKey(ctx));
       if (isSubagentSession(ctx)) subagentParentMap.delete(ctx.sessionKey ?? "");
     }
   });

@@ -1,14 +1,17 @@
-name: Publish
+name: Publish to ClawHub
 
-# npm publishes on a package.json change; ClawHub is a workflow_dispatch, because
-# its trusted publishing only mints a token for workflow_dispatch runs. ClawHub binds
-# that token to the run's OIDC ref and sha claims, so the dispatch has to happen on the
-# tag being published: pick it under "Use workflow from". The job checks out that ref.
+# Follows an approved npm release onto ClawHub. npm releases come from
+# release.yml; publishing the draft GitHub Release it created (after approving
+# the staged version on npm) runs the dispatch job below.
+#
+# ClawHub's trusted publishing only mints a token for workflow_dispatch runs, and
+# binds that token to the run's OIDC ref and sha claims, so the publish has to be
+# a dispatch on the tag being published. The dispatch job queues that run. To
+# publish by hand, dispatch this workflow and pick the tag under "Use workflow
+# from". The job checks out that ref.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "package.json"
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -16,94 +19,46 @@ on:
         type: boolean
         default: true
 
+permissions: {}
+
 jobs:
-  publish:
-    if: github.event_name == 'push'
+  dispatch:
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: write
-      actions: write
+      actions: write # dispatch this workflow on the tag
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          registry-url: https://registry.npmjs.org
-          cache: pnpm
-
-      - run: pnpm install --frozen-lockfile
-
-      - run: pnpm build
-
-      # Validate version and ensure it advances npm latest
-      - name: Validate package version against npm
-        id: version-check
-        run: |
-          LOCAL_VERSION=$(node -p "require('./package.json').version")
-          echo "local=$LOCAL_VERSION" >> "$GITHUB_OUTPUT"
-
-          LATEST_VERSION=$(npm view "@honcho-ai/openclaw-honcho" version 2>/dev/null || echo "")
-          echo "latest=$LATEST_VERSION" >> "$GITHUB_OUTPUT"
-
-          node -e "if(!/^\d+\.\d+\.\d+/.test('$LOCAL_VERSION')){process.exit(1)}" || {
-            echo "::error::package.json version \"$LOCAL_VERSION\" is not valid semver"
-            exit 1
-          }
-
-          if [ -z "$LATEST_VERSION" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "No published version found on npm — will publish $LOCAL_VERSION"
-            exit 0
-          fi
-
-          if node -e "const[a,b]=['$LOCAL_VERSION','$LATEST_VERSION'].map(v=>v.split('.').map(Number));process.exit(a[0]>b[0]||(a[0]===b[0]&&a[1]>b[1])||(a[0]===b[0]&&a[1]===b[1]&&a[2]>b[2])?0:1)"; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "Version $LOCAL_VERSION is greater than npm latest $LATEST_VERSION — will publish"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "::error::Version $LOCAL_VERSION must be greater than npm latest $LATEST_VERSION"
-            exit 1
-          fi
-
-      - name: Publish to npm
-        if: steps.version-check.outputs.changed == 'true'
-        run: pnpm publish --no-git-checks --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Tag release
-        run: |
-          VERSION=${{ steps.version-check.outputs.local }}
-          TAG="v${VERSION}"
-          if git ls-remote --exit-code --tags origin "${TAG}" >/dev/null 2>&1; then
-            echo "Tag ${TAG} already exists — skipping"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a "${TAG}" -m "${TAG}"
-          git push origin "${TAG}"
-
       - name: Dispatch the ClawHub publish
-        if: steps.version-check.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.version-check.outputs.local }}
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          VERSION="${TAG#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$TAG' does not name a valid semver version"
+            exit 1
+          fi
+          # ClawHub tracks stable releases, like npm's latest tag.
+          if [[ "$VERSION" == *-* ]]; then
+            echo "::notice::$VERSION is a prerelease; not publishing it to ClawHub"
+            exit 0
+          fi
+          # Only an approved stage is visible to npm view, so ClawHub never gets
+          # a version that npm rejected.
+          if ! npm view "@honcho-ai/openclaw-honcho@$VERSION" version >/dev/null 2>&1; then
+            echo "::error::$VERSION is not on npm. Approve the staged version, then re-run this workflow."
+            exit 1
+          fi
           # Dispatch on the tag itself so the OIDC ref and sha claims are the tag's;
           # ClawHub rejects a publish whose source ref or commit differ from them.
-          gh workflow run publish.yml --ref "v${VERSION}" -f dry_run=false
-          echo "Queued a ClawHub publish for v${VERSION}. This only queues a run —"
-          echo "check Actions for whether it succeeded."
+          gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f dry_run=false
+          echo "::notice::Queued a ClawHub publish for $TAG. This only queues a run; check Actions for whether it succeeded."
 
   clawhub:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -120,6 +75,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      # Source carries no release version (release.yml stamps it into the npm
+      # package at release time), so stamp the tag's version the same way.
+      # The commit is untouched, so it still matches the OIDC sha claim.
+      - name: Stamp version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$GITHUB_REF_NAME' does not name a valid semver version"
+            exit 1
+          fi
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
 
       # dist/ is gitignored, so the published folder needs a local build.
       - run: pnpm install --frozen-lockfile --ignore-scripts

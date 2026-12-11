@@ -2,7 +2,8 @@ import { Type } from "@sinclair/typebox";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
-import { buildSessionKey, cleanMessageContent } from "../helpers.js";
+import { cleanMessageContent } from "../helpers.js";
+import { toolSessionContext } from "../session-name.js";
 
 export function registerSessionTool(api: OpenClawPluginApi, state: PluginState): void {
   api.registerTool(
@@ -52,11 +53,7 @@ export function registerSessionTool(api: OpenClawPluginApi, state: PluginState):
         };
 
         await state.ensureInitialized();
-        const agentPeer = await state.getAgentPeer(toolCtx.agentId);
-        const sessionKey = buildSessionKey({
-          sessionKey: toolCtx.sessionKey,
-          agentId: toolCtx.agentId,
-        });
+        const sessionKey = state.sessionName(toolSessionContext(toolCtx));
         const participantPeer = await state.resolveToolParticipantPeer(toolCtx, sessionKey);
 
         try {
@@ -65,8 +62,8 @@ export function registerSessionTool(api: OpenClawPluginApi, state: PluginState):
           const context = await session.context({
             summary: includeSummary,
             tokens: messageLimit,
+            // The participant's own view; the agent no longer models anyone.
             peerTarget: participantPeer,
-            peerPerspective: agentPeer,
             representationOptions: searchQuery ? { searchQuery } : undefined,
             // This tool is documented as current-session-only. Without this the
             // representation it returns spans every session the peer has

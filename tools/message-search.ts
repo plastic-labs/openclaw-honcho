@@ -3,7 +3,7 @@ import { Type } from "@sinclair/typebox";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { Message } from "@honcho-ai/sdk";
 import type { PluginState } from "../state.js";
-import { buildSessionKey } from "../helpers.js";
+import { toolSessionContext } from "../session-name.js";
 
 export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginState): void {
   api.registerTool(
@@ -93,7 +93,7 @@ export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginS
         if (from === "user") {
           const participantPeer = await state.resolveToolParticipantPeer(
             toolCtx,
-            buildSessionKey({ sessionKey: toolCtx.sessionKey, agentId: toolCtx.agentId }),
+            state.sessionName(toolSessionContext(toolCtx)),
           );
           messages = await participantPeer.search(query, searchOpts);
         } else if (from === "agent") {

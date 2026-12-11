@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { honchoSessionName, provenanceKey, type SessionNameContext } from "../session-name.js";
 import { flushMessages } from "../hooks/capture.js";
-import { buildSessionKey } from "../helpers.js";
 import type { PluginState } from "../state.js";
 
 const SESSION_KEY = "agent:main:telegram:group:test-group";
@@ -44,6 +44,8 @@ function createMockState() {
       makePeer(senderId ? `participant-${senderId}` : "owner"),
     ),
     resolveDefaultAgentId: vi.fn(() => "main"),
+    sessionAliases: { rootOf: (id: string) => id, record: vi.fn() },
+    sessionName: (c: SessionNameContext) => honchoSessionName(c),
   } as unknown as PluginState;
 
   return { state, session, recorded };
@@ -148,27 +150,10 @@ describe("run provenance", () => {
     expect(recorded).toEqual([]);
   });
 
-  it("captures cron runs when captureSystemRuns is on", async () => {
-    const { state, recorded } = createMockState();
-    (state.cfg as { captureSystemRuns: boolean }).captureSystemRuns = true;
-
-    await flushMessages(
-      api,
-      state,
-      [
-        { role: "user", content: "Job ID: abc", timestamp: 1 },
-        { role: "assistant", content: "done", timestamp: 2 },
-      ],
-      { sessionKey: "agent:main:cron:job-1:run:r-1", agentId: "main" },
-    );
-
-    expect(recorded.map((r) => r.peerId)).toEqual(["owner", "agent-main"]);
-  });
-
   it("attributes sessions_send input to the sending agent's peer", async () => {
     const { state, session, recorded } = createMockState();
     const key = "agent:main:telegram:group:-1";
-    state.turnProvenance.set(buildSessionKey({ sessionKey: key, agentId: "main" }), {
+    state.turnProvenance.set(provenanceKey({ sessionKey: key }), {
       kind: "inter_session",
       sourceSessionKey: "agent:atlas:discord:channel:c-1",
     });
