@@ -11,6 +11,10 @@
       }
     ]
   },
+  "toolMetadata": {
+    "honcho_context": { "loading": "always" },
+    "honcho_search_conclusions": { "loading": "always" }
+  },
   "contracts": {
     "tools": [
       "honcho_session",
