@@ -59,7 +59,7 @@ export type PluginState = {
   participantPeers: Map<string, Peer>;
   agentPeers: Map<string, Peer>;
   agentPeerMap: Record<string, string>;
-  /** ctx.inputProvenance seen at before_prompt_build; absent from the agent_end ctx. */
+  /** Fallback provenance from before_prompt_build, keyed by session and exact run. */
   turnProvenance: Map<string, TurnProvenance>;
   lastAgentModel?: string;
   initialized: boolean;
@@ -301,7 +301,7 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
   }
 
   function isParticipantPeerId(peerId: string): boolean {
-    if (peerId === cfg.peerName) return true;
+    if (peerId === cfg.peerName || Object.values(peersPersister.peers).includes(peerId)) return true;
     // Check if this peer ID is a known participant peer
     for (const [, peer] of state.participantPeers) {
       if (peer.id === peerId) return true;

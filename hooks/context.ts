@@ -1,11 +1,13 @@
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
-import { extractSenderId, isGroupSession, isMemoryRecallRun, isSystemRun } from "../helpers.js";
+import { extractSenderId, isGroupSession, isMemoryRecallRun, isSubagentSession, isSystemRun } from "../helpers.js";
 import { hookSessionContext, provenanceKey } from "../session-name.js";
+import { isExternalSubagentTurn, readTurnProvenance } from "../provenance.js";
 
-/** Most sessions a gateway keeps a fetched peer card for. */
+/** Bound the caches, including provenance from runs that never reach agent_end. */
 const MAX_CACHED_CARDS = 500;
+const MAX_PENDING_PROVENANCE = 1000;
 
 export function formatPeerCard(peerId: string, card: string[]): string {
   return [
@@ -31,27 +33,23 @@ export function registerContextHook(api: OpenClawPluginApi, state: PluginState):
   const cards = new Map<string, string>();
 
   api.on("before_prompt_build", async (event, ctx) => {
-    if (!event.prompt || event.prompt.length < 5) return;
-
-    const agentId = ctx.agentId ?? state.resolveDefaultAgentId();
-    const turnKey = provenanceKey(ctx);
-
-    // Capture reads this at agent_end, whose ctx lacks inputProvenance.
-    const provenance = (ctx as { inputProvenance?: { kind?: unknown; sourceSessionKey?: unknown } })
-      .inputProvenance;
-    if (provenance && typeof provenance === "object") {
-      state.turnProvenance?.set(turnKey, {
-        ...(typeof provenance.kind === "string" ? { kind: provenance.kind } : {}),
-        ...(typeof provenance.sourceSessionKey === "string"
-          ? { sourceSessionKey: provenance.sourceSessionKey }
-          : {}),
-      });
-    } else {
-      state.turnProvenance?.delete(turnKey);
+    const provenance = readTurnProvenance((ctx as { inputProvenance?: unknown }).inputProvenance);
+    if (ctx.runId && state.turnProvenance) {
+      const turnKey = provenanceKey(ctx);
+      state.turnProvenance.delete(turnKey);
+      if (provenance) state.turnProvenance.set(turnKey, provenance);
+      if (state.turnProvenance.size > MAX_PENDING_PROVENANCE) {
+        state.turnProvenance.delete(state.turnProvenance.keys().next().value);
+      }
     }
 
-    if (isSystemRun(ctx) || isMemoryRecallRun(ctx) || isGroupSession(ctx.sessionKey, state.api.config?.session, ctx)) return;
+    if (!event.prompt || event.prompt.length < 5) return;
+    if (isSystemRun(ctx, provenance?.kind) || isMemoryRecallRun(ctx) || isGroupSession(ctx.sessionKey, state.api.config?.session, ctx)) return;
+    // Do not read a human's card during an automated child turn, even if
+    // OpenClaw carried over its parent's sender ID.
+    if (isSubagentSession(ctx) && (!isExternalSubagentTurn(ctx, provenance) || !ctx.senderId?.trim())) return;
 
+    const agentId = ctx.agentId ?? state.resolveDefaultAgentId();
     try {
       // The run's sender; the prompt parse only covers OpenClaw < 2026.8.
       // Without one (operator turns in the TUI), it is the owner.
