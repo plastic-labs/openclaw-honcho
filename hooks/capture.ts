@@ -95,6 +95,8 @@ export async function flushMessages(
     workspaceDir?: string;
   },
 ): Promise<number> {
+  // Subagent assignments can appear as user messages but are not human turns.
+  if (isSubagentSession(ctx)) return 0;
   if (!messages?.length) return 0;
 
   let turnStart = -1;
@@ -111,8 +113,6 @@ export async function flushMessages(
   const agentId = ctx.agentId ?? state.resolveDefaultAgentId();
   const openclawSessionKey = normalizeSessionKey(ctx.sessionKey);
   const sessionClass = classifySession(openclawSessionKey);
-  const isSubagent = isSubagentSession(ctx);
-  const parentAgentId = isSubagent ? subagentParentMap.get(ctx.sessionKey ?? "") : undefined;
 
   // Cron, heartbeat and internal-system runs are machine text the user never wrote.
   const provenance = state.turnProvenance?.get(provenanceKey(ctx)) ?? ctx.inputProvenance;
@@ -122,10 +122,6 @@ export async function flushMessages(
 
   await state.ensureInitialized();
   const agentPeer = await state.getAgentPeer(agentId);
-  const parentPeer =
-    isSubagent && parentAgentId && parentAgentId !== agentId
-      ? await state.getAgentPeer(parentAgentId)
-      : null;
 
   // Sender of the turn's user message: the run's ctx.senderId, the inline
   // block on pre-2026.8 hosts, or — for sessions_send — the sending agent (#35).
@@ -193,9 +189,6 @@ export async function flushMessages(
   for (const peer of [participantPeer, ...relayPeers.values()]) {
     if (!peerConfigs.some(([id]) => id === peer.id)) peerConfigs.push([peer.id, own]);
   }
-  if (parentPeer && !peerConfigs.some(([id]) => id === parentPeer.id)) {
-    peerConfigs.push([parentPeer.id, { observeMe: false, observeOthers: false }]);
-  }
   await session.addPeers(peerConfigs);
   // addPeers leaves an existing member's flags alone, so a session 1.7.0 or earlier saved to
   // keeps its agent observing everyone. Turn that off once, for every member.
@@ -215,7 +208,6 @@ export async function flushMessages(
     sessionClass,
     ...(ctx.messageProvider ? { messageProvider: ctx.messageProvider } : {}),
     ...(ctx.sessionId ? { openclawSessionId: state.sessionAliases.rootOf(ctx.sessionId), lastSessionId: ctx.sessionId } : {}),
-    ...(isSubagent ? { isSubagent: true, ...(parentPeer ? { parentPeerId: parentPeer.id } : {}) } : {}),
     peerObservation: PEER_OBSERVATION,
     // Last human sender; tools use it to resolve the session's participant peer.
     ...(senderId && !sourceAgentPeer ? { participantSenderId: senderId } : {}),

@@ -130,19 +130,25 @@ describe("flushMessages metadata", () => {
     expect(session.metadata.participantSenderId).toBe("U-bob");
   });
 
-  it("classifies subagent sessions in the metadata block", async () => {
-    {
-      const { state, session } = createMockState();
-      const api = { logger: loggerStub() } as never;
-      await flushMessages(
-        api,
-        state,
-        [{ role: "user", content: "spawn", timestamp: 1 }],
-        { sessionKey: "agent:main:subagent:research-1", agentId: "main" },
-      );
-      expect(session.metadata.sessionClass).toBe("subagent");
-      expect(session.metadata.isSubagent).toBe(true);
-    }
+  it("skips subagent turns without touching Honcho", async () => {
+    const { state } = createMockState();
+    const api = { logger: loggerStub() } as never;
+
+    const saved = await flushMessages(
+      api,
+      state,
+      [
+        { role: "user", content: "Summarize the sample notes for the parent agent.", timestamp: 1 },
+        { role: "assistant", content: "Here is the summary.", timestamp: 2 },
+      ],
+      { sessionKey: "agent:main:subagent:research-1", agentId: "main" },
+    );
+
+    expect(saved).toBe(0);
+    expect(state.ensureInitialized).not.toHaveBeenCalled();
+    expect(state.getAgentPeer).not.toHaveBeenCalled();
+    expect(state.getParticipantPeer).not.toHaveBeenCalled();
+    expect(state.honcho.session).not.toHaveBeenCalled();
   });
 
   it("omits messageProvider and lastSessionId when not provided", async () => {
