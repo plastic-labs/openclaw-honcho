@@ -231,10 +231,15 @@ export class SessionAliases {
   }
 }
 
-/**
- * Key for what one run's before_prompt_build hands to its agent_end (input
- * provenance): the same OpenClaw session and sessionId on both sides.
- */
-export function provenanceKey(ctx: { sessionKey?: string; sessionId?: string }): string {
-  return `${normalizeSessionKey(ctx.sessionKey)}\0${token(ctx.sessionId)}`;
+/** Independent of sender/channel, but stable across compaction and isolated across resets. */
+export function subagentSessionName(ctx: SessionNameContext, baseOf: (sessionId: string) => string): string {
+  const sessionId = token(ctx.sessionId);
+  const childKey = normalizeSessionKey(ctx.sessionKey).toLowerCase();
+  const identity = JSON.stringify([childKey, sessionId ? baseOf(sessionId) : null]);
+  return `subagent-machine-${createHash("sha256").update(identity).digest("hex")}`;
+}
+
+/** Provenance from before_prompt_build is only valid for its exact run. */
+export function provenanceKey(ctx: { sessionKey?: string; sessionId?: string; runId?: string }): string {
+  return `${normalizeSessionKey(ctx.sessionKey)}\0${token(ctx.sessionId)}\0${token(ctx.runId)}`;
 }

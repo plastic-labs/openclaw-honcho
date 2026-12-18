@@ -15,8 +15,11 @@ import {
   sessionScopes,
 } from "../helpers.js";
 import type { Peer } from "@honcho-ai/sdk";
-import { hookSessionContext, provenanceKey } from "../session-name.js";
-import { subagentParentMap } from "./subagent.js";
+import { hookSessionContext, provenanceKey, subagentSessionName } from "../session-name.js";
+import { isExternalSubagentTurn, resolveTurnProvenance } from "../provenance.js";
+import { clearInitialSubagentSpawn, initialSubagentSpawn } from "./subagent.js";
+
+const SUBAGENT_RELAY_ID = "openclaw-subagent-relay";
 
 /** Session metadata mark: every member observes only itself (1.8.0). */
 export const PEER_OBSERVATION = "own";
@@ -78,22 +81,74 @@ function warnScopeJoinFailed(api: OpenClawPluginApi, error: unknown): void {
   );
 }
 
+type CaptureContext = {
+  sessionKey?: string;
+  agentId?: string;
+  sessionId?: string;
+  runId?: string;
+  messageProvider?: string;
+  /** Sender for this run (PluginHookAgentContext). */
+  senderId?: string;
+  trigger?: string;
+  inputProvenance?: unknown;
+  /** The agent's workspace directory; its git repo names a scope. */
+  workspaceDir?: string;
+};
+
+async function saveMachineTurn(
+  state: PluginState,
+  turn: unknown[],
+  ctx: CaptureContext,
+  agentId: string,
+  parentId?: string,
+): Promise<number> {
+  await state.ensureInitialized();
+  const isHumanPeer = (id: string) => state.isParticipantPeerId(id);
+  const getRelay = async () => isHumanPeer(SUBAGENT_RELAY_ID) ? undefined : state.honcho.peer(SUBAGENT_RELAY_ID);
+  const configuredChild = await state.getAgentPeer(agentId);
+  const childPeer = isHumanPeer(configuredChild.id) ? undefined : configuredChild;
+  const configuredParent = parentId && parentId !== agentId.trim().toLowerCase() && childPeer
+    ? await state.getAgentPeer(parentId)
+    : undefined;
+  const parentPeer = configuredParent && configuredParent.id !== childPeer?.id && !isHumanPeer(configuredParent.id)
+    ? configuredParent
+    : undefined;
+  const taskPeer = parentPeer ?? await getRelay();
+  if (!taskPeer || isHumanPeer(taskPeer.id)) return 0;
+  const resultPeer = childPeer ?? taskPeer;
+
+  // The child provenance path, not a transcript header, controls attribution.
+  const extracted = extractMessages(
+    turn, taskPeer, resultPeer, state.cfg.noisePatterns, undefined, () => undefined, () => taskPeer, true,
+  );
+  if (extracted.length === 0) return 0;
+
+  const session = await state.honcho.session(subagentSessionName(ctx, state.sessionAliases.baseOf));
+  const peerConfigs: Array<[string, { observeMe: boolean; observeOthers: boolean }]> = [
+    [taskPeer.id, { observeMe: false, observeOthers: false }],
+  ];
+  if (resultPeer.id !== taskPeer.id) peerConfigs.push([resultPeer.id, { observeMe: true, observeOthers: false }]);
+  await session.addPeers(peerConfigs);
+  for (let i = 0; i < extracted.length; i += 100) {
+    await session.addMessages(extracted.slice(i, i + 100));
+  }
+  await session.setMetadata({
+    agentId,
+    openclawSessionKey: normalizeSessionKey(ctx.sessionKey),
+    sessionClass: "subagent",
+    isSubagent: true,
+    ...(parentPeer ? { parentPeerId: parentPeer.id } : {}),
+    ...(ctx.sessionId ? { openclawSessionId: state.sessionAliases.rootOf(ctx.sessionId), lastSessionId: ctx.sessionId } : {}),
+    peerObservation: PEER_OBSERVATION,
+  });
+  return extracted.length;
+}
+
 export async function flushMessages(
   api: OpenClawPluginApi,
   state: PluginState,
   messages: unknown[],
-  ctx: {
-    sessionKey?: string;
-    agentId?: string;
-    sessionId?: string;
-    messageProvider?: string;
-    /** Sender for this run (PluginHookAgentContext). */
-    senderId?: string;
-    trigger?: string;
-    inputProvenance?: { kind?: string; sourceSessionKey?: string };
-    /** The agent's workspace directory; its git repo names a scope. */
-    workspaceDir?: string;
-  },
+  ctx: CaptureContext,
 ): Promise<number> {
   if (!messages?.length) return 0;
 
@@ -112,20 +167,19 @@ export async function flushMessages(
   const openclawSessionKey = normalizeSessionKey(ctx.sessionKey);
   const sessionClass = classifySession(openclawSessionKey);
   const isSubagent = isSubagentSession(ctx);
-  const parentAgentId = isSubagent ? subagentParentMap.get(ctx.sessionKey ?? "") : undefined;
+  const provenance = resolveTurnProvenance(ctx, turn[0], state.turnProvenance);
 
   // Cron, heartbeat and internal-system runs are machine text the user never wrote.
-  const provenance = state.turnProvenance?.get(provenanceKey(ctx)) ?? ctx.inputProvenance;
-  if (isSystemRun(ctx, provenance?.kind)) return 0;
+  if (isSystemRun({ sessionKey: ctx.sessionKey, trigger: ctx.trigger }, provenance?.kind)) return 0;
   // Active-memory recall prompts are lookups, never a participant speaking (#161).
   if (isMemoryRecallRun(ctx)) return 0;
+  if (isSubagent && !isExternalSubagentTurn(ctx, provenance)) {
+    return saveMachineTurn(state, turn, ctx, agentId, initialSubagentSpawn(ctx)?.parentAgentId);
+  }
 
   await state.ensureInitialized();
   const agentPeer = await state.getAgentPeer(agentId);
-  const parentPeer =
-    isSubagent && parentAgentId && parentAgentId !== agentId
-      ? await state.getAgentPeer(parentAgentId)
-      : null;
+  if (isSubagent && state.isParticipantPeerId(agentPeer.id)) return 0;
 
   // Sender of the turn's user message: the run's ctx.senderId, the inline
   // block on pre-2026.8 hosts, or — for sessions_send — the sending agent (#35).
@@ -193,9 +247,6 @@ export async function flushMessages(
   for (const peer of [participantPeer, ...relayPeers.values()]) {
     if (!peerConfigs.some(([id]) => id === peer.id)) peerConfigs.push([peer.id, own]);
   }
-  if (parentPeer && !peerConfigs.some(([id]) => id === parentPeer.id)) {
-    peerConfigs.push([parentPeer.id, { observeMe: false, observeOthers: false }]);
-  }
   await session.addPeers(peerConfigs);
   // addPeers leaves an existing member's flags alone, so a session 1.7.0 or earlier saved to
   // keeps its agent observing everyone. Turn that off once, for every member.
@@ -215,7 +266,7 @@ export async function flushMessages(
     sessionClass,
     ...(ctx.messageProvider ? { messageProvider: ctx.messageProvider } : {}),
     ...(ctx.sessionId ? { openclawSessionId: state.sessionAliases.rootOf(ctx.sessionId), lastSessionId: ctx.sessionId } : {}),
-    ...(isSubagent ? { isSubagent: true, ...(parentPeer ? { parentPeerId: parentPeer.id } : {}) } : {}),
+    ...(isSubagent ? { isSubagent: true } : {}),
     peerObservation: PEER_OBSERVATION,
     // Last human sender; tools use it to resolve the session's participant peer.
     ...(senderId && !sourceAgentPeer ? { participantSenderId: senderId } : {}),
@@ -226,10 +277,10 @@ export async function flushMessages(
 
 export function registerCaptureHook(api: OpenClawPluginApi, state: PluginState): void {
   api.on("agent_end", async (event, ctx) => {
-    if (!event.success || !event.messages?.length) return;
-
+    const run = { ...ctx, runId: event.runId ?? ctx.runId };
     try {
-      await flushMessages(api, state, event.messages, ctx);
+      if (!event.success || !event.messages?.length) return;
+      await flushMessages(api, state, event.messages, run);
     } catch (error) {
       api.logger.error(`[honcho] Failed to save messages to Honcho: ${error}`);
       if (error instanceof Error) {
@@ -239,8 +290,8 @@ export function registerCaptureHook(api: OpenClawPluginApi, state: PluginState):
         if (anyError.body) api.logger.error(`[honcho] Body: ${JSON.stringify(anyError.body)}`);
       }
     } finally {
-      state.turnProvenance?.delete(provenanceKey(ctx));
-      if (isSubagentSession(ctx)) subagentParentMap.delete(ctx.sessionKey ?? "");
+      if (run.runId) state.turnProvenance?.delete(provenanceKey(run));
+      if (isSubagentSession(run)) clearInitialSubagentSpawn(run);
     }
   });
 }

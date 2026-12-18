@@ -2,8 +2,9 @@ import { Type } from "@sinclair/typebox";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
-import { cleanMessageContent } from "../helpers.js";
-import { toolSessionContext } from "../session-name.js";
+import { cleanMessageContent, isSubagentSession } from "../helpers.js";
+import { isExternalSubagentTurn, resolveTurnProvenance } from "../provenance.js";
+import { subagentSessionName, toolSessionContext } from "../session-name.js";
 
 export function registerSessionTool(api: OpenClawPluginApi, state: PluginState): void {
   api.registerTool(
@@ -53,8 +54,13 @@ export function registerSessionTool(api: OpenClawPluginApi, state: PluginState):
         };
 
         await state.ensureInitialized();
-        const sessionKey = state.sessionName(toolSessionContext(toolCtx));
-        const participantPeer = await state.resolveToolParticipantPeer(toolCtx, sessionKey);
+        const run = toolCtx as typeof toolCtx & { runId?: string; inputProvenance?: unknown };
+        const machine = isSubagentSession(run) && !isExternalSubagentTurn(run, resolveTurnProvenance(run, undefined, state.turnProvenance));
+        const naming = toolSessionContext(toolCtx);
+        const sessionKey = machine
+          ? subagentSessionName(naming, state.sessionAliases.baseOf)
+          : state.sessionName(naming);
+        const participantPeer = machine ? undefined : await state.resolveToolParticipantPeer(toolCtx, sessionKey);
 
         try {
           const session = await state.honcho.session(sessionKey);
@@ -64,13 +70,14 @@ export function registerSessionTool(api: OpenClawPluginApi, state: PluginState):
             tokens: messageLimit,
             // The participant's own view; the agent no longer models anyone.
             peerTarget: participantPeer,
-            representationOptions: searchQuery ? { searchQuery } : undefined,
-            // This tool is documented as current-session-only. Without this the
-            // representation it returns spans every session the peer has
-            // written to, contradicting its own description.
-            limitToSession: true,
+            representationOptions: !machine && searchQuery ? { searchQuery } : undefined,
+            // Nonmachine representations must remain current-session-only.
+            limitToSession: !machine,
           });
-
+          // Machine tasks are searchable messages, not derived peer observations.
+          const matched = machine && searchQuery && includeMessages ? await session.search(searchQuery) : context.messages;
+          const peerCard = machine ? [] : context.peerCard ?? [];
+          const representation = machine ? null : context.peerRepresentation ?? null;
           const sections: string[] = [];
 
           if (context.summary?.content) {
@@ -79,21 +86,21 @@ export function registerSessionTool(api: OpenClawPluginApi, state: PluginState):
             );
           }
 
-          if (context.peerCard?.length) {
+          if (peerCard.length) {
             sections.push(
-              `## User Profile\n\n${context.peerCard.map((f) => `• ${f}`).join("\n")}`
+              `## User Profile\n\n${peerCard.map((f) => `• ${f}`).join("\n")}`
             );
           }
 
-          if (context.peerRepresentation) {
+          if (representation) {
             sections.push(
-              `## User Context\n\n${context.peerRepresentation}`
+              `## User Context\n\n${representation}`
             );
           }
 
           const messages = includeMessages
-            ? context.messages.map((msg) => ({
-                speaker: state.isParticipantPeerId(msg.peerId) ? "User" : "OpenClaw",
+            ? matched.map((msg) => ({
+                speaker: !machine && state.isParticipantPeerId(msg.peerId) ? "User" : "OpenClaw",
                 createdAt: msg.createdAt ?? null,
                 content: cleanMessageContent(msg.content as string),
               }))
@@ -143,12 +150,12 @@ export function registerSessionTool(api: OpenClawPluginApi, state: PluginState):
               },
             ],
             details: {
-              messageCount: context.messages.length,
+              messageCount: matched.length,
               hasSummary: !!context.summary?.content,
               sessionKey,
               summary: context.summary?.content ?? null,
-              peerCard: context.peerCard ?? [],
-              representation: context.peerRepresentation ?? null,
+              peerCard,
+              representation,
               messages,
             },
           };

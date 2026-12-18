@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { honchoSessionName, provenanceKey, type SessionNameContext } from "../session-name.js";
+import { honchoSessionName, type SessionNameContext } from "../session-name.js";
 import { flushMessages } from "../hooks/capture.js";
 import type { PluginState } from "../state.js";
 
@@ -153,16 +153,17 @@ describe("run provenance", () => {
   it("attributes sessions_send input to the sending agent's peer", async () => {
     const { state, session, recorded } = createMockState();
     const key = "agent:main:telegram:group:-1";
-    state.turnProvenance.set(provenanceKey({ sessionKey: key }), {
-      kind: "inter_session",
-      sourceSessionKey: "agent:atlas:discord:channel:c-1",
-    });
 
     await flushMessages(
       api,
       state,
       [
-        { role: "user", content: "please summarise the thread", timestamp: 1 },
+        {
+          role: "user",
+          content: "please summarise the thread",
+          timestamp: 1,
+          provenance: { kind: "inter_session", sourceSessionKey: "agent:atlas:discord:channel:c-1" },
+        },
         { role: "assistant", content: "summary", timestamp: 2 },
       ],
       { sessionKey: key, agentId: "main" },

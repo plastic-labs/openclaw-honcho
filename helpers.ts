@@ -564,6 +564,8 @@ export function extractMessages(
    * the human's words unless the header says `isUser=true`.
    */
   relayPeerFor?: (relay: InterSessionRelay) => Peer | undefined,
+  /** Keep machine input searchable without deriving observations from it. */
+  disableUserReasoning = false,
 ): MessageInput[] {
   const result: MessageInput[] = [];
 
@@ -601,8 +603,11 @@ export function extractMessages(
     if (shouldSkipMessage(content, noisePatterns)) continue;
 
     const ts = typeof m.timestamp === "number" ? new Date(m.timestamp) : undefined;
+    const options = disableUserReasoning && role === "user"
+      ? { createdAt: ts, configuration: { reasoning: { enabled: false } } }
+      : ts ? { createdAt: ts } : undefined;
     for (const part of chunkContent(content)) {
-      result.push(peer.message(part, ts ? { createdAt: ts } : undefined));
+      result.push(peer.message(part, options));
     }
   }
 

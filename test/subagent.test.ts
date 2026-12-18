@@ -6,7 +6,7 @@ describe("subagent hooks", () => {
     subagentParentMap.clear();
   });
 
-  it("derives the parent agent from the requester session key", () => {
+  it("records the requester agent for the spawned run", () => {
     const handlers = new Map<string, (event: unknown, ctx: any) => void>();
     const api = {
       on: vi.fn((name: string, handler: (event: unknown, ctx: any) => void) => {
@@ -19,15 +19,15 @@ describe("subagent hooks", () => {
     expect(api.on).toHaveBeenCalledTimes(1);
     expect(api.on).toHaveBeenCalledWith("subagent_spawned", expect.any(Function));
 
-    handlers.get("subagent_spawned")?.({}, {
-      childSessionKey: "agent:research:subagent:child",
+    const childSessionKey = "agent:research:subagent:child";
+    handlers.get("subagent_spawned")!({ childSessionKey, runId: "child-run" }, {
       requesterSessionKey: "agent:planner:main",
     });
 
-    expect(subagentParentMap.get("agent:research:subagent:child")).toBe("planner");
+    expect(subagentParentMap.get(childSessionKey)).toEqual({ runId: "child-run", parentAgentId: "planner" });
   });
 
-  it("ignores requester keys that do not identify an agent", () => {
+  it("records the spawned run without a parent for opaque requester keys", () => {
     let handler: ((event: unknown, ctx: any) => void) | undefined;
     const api = {
       on: vi.fn((_name: string, registered: (event: unknown, ctx: any) => void) => {
@@ -36,11 +36,11 @@ describe("subagent hooks", () => {
     };
 
     registerSubagentHooks(api as never);
-    handler?.({}, {
-      childSessionKey: "agent:research:subagent:child",
-      requesterSessionKey: "opaque-session",
-    });
+    const childSessionKey = "agent:research:subagent:child";
+    handler!({ childSessionKey, runId: "child-run" }, { requesterSessionKey: "opaque-session" });
 
-    expect(subagentParentMap).toEqual(new Map());
+    const spawn = subagentParentMap.get(childSessionKey);
+    expect(spawn?.runId).toBe("child-run");
+    expect(spawn?.parentAgentId).toBeUndefined();
   });
 });
