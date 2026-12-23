@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { HonchoError } from "@honcho-ai/sdk";
 import { sharedConfigPath } from "./config.js";
@@ -24,8 +24,10 @@ export function pauseReason(): string | undefined {
 export function setPaused(reason?: string): void {
   if (reason === pauseReason()) return;
   try {
-    if (reason) writeFileSync(pauseFile(), reason);
-    else rmSync(pauseFile(), { force: true });
+    if (reason) {
+      mkdirSync(path.dirname(pauseFile()), { recursive: true });
+      writeFileSync(pauseFile(), reason);
+    } else rmSync(pauseFile(), { force: true });
   } catch {
     // A notice that can't be written must not fail the save.
   }
@@ -42,7 +44,7 @@ export function pauseNote(chat: string): string {
   const reason = pauseReason();
   if (reason) {
     pausedChats.add(chat);
-    return `## Honcho memory is paused\n\nHoncho is refusing to save this chat: ${reason} Until that is fixed, nothing said here is remembered and honcho_ask fails. Tell the person so in one short line, with the link, unless you already have in this chat.`;
+    return `## Honcho memory is paused\n\nHoncho refused to save the last messages: ${reason} Until that is fixed, nothing said here is remembered and honcho_ask fails. Tell the person so in one short line, with the link, unless you already have in this chat, and that saving starts again by itself once credits are added.`;
   }
   if (!pausedChats.has(chat)) return "";
   return "## Honcho memory is back\n\nHoncho had stopped saving this chat because the account was out of credits. It is saving again, but the messages from while it was paused were not saved. Tell the person so in one short line, unless you already have in this chat.";
