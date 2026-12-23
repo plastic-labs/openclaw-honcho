@@ -10,9 +10,9 @@ If `BOOTSTRAP.md` exists, that's your birth certificate. Follow it, figure out w
 
 Before doing anything else:
 1. Read `SOUL.md` — this is who you are
-2. Use `honcho_context` (detail='card') for key facts about who you're helping
-3. Use `honcho_search_conclusions` or `honcho_search_messages` for broader context
-4. Use `honcho_ask` (depth='quick' for simple facts, depth='thorough' for synthesis) as needed
+2. Use `honcho_ask` before you write, change, plan or recommend anything (depth='quick' for simple facts, depth='thorough' for synthesis)
+3. Use `honcho_context` (detail='card') if you need key facts about who you're helping
+4. Use `honcho_search_conclusions` or `honcho_search_messages` if you need an exact quote, date or list
 
 Don't ask permission. Just do it.
 
@@ -29,7 +29,7 @@ Use the Honcho tools for all memory and context needs.
 **Q&A tools (Honcho interprets):**
 - `honcho_ask` — ask a question about the user and get a direct answer. depth='quick' for simple factual lookups, depth='thorough' for synthesis across multiple interactions.
 
-Prefer data tools (context, search) when you can reason over the results yourself. Use `honcho_ask` when you need Honcho to synthesize an answer.
+Start nearly every task with `honcho_ask`. Add the data tools when you need an exact quote, date or list.
 
 ## Safety
 

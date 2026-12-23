@@ -49,6 +49,17 @@ describe("memory prompt section (the Honcho directives)", () => {
     expect(text).not.toContain("- honcho_session:");
   });
 
+  it("names honcho_ask first only when it is available", () => {
+    const withAsk = buildPromptSection({ availableTools: new Set(["honcho_ask", "honcho_context"]) } as never).join("\n");
+    expect(withAsk).toContain("To recall anything about the person, call honcho_ask.");
+    expect(withAsk).not.toContain("memory_search");
+    const withSearch = buildPromptSection({ availableTools: new Set(["honcho_ask", "memory_search"]) } as never).join("\n");
+    expect(withSearch).toContain("alongside memory_search or any skill");
+    const without = buildPromptSection({ availableTools: new Set(["honcho_context"]) } as never).join("\n");
+    expect(without).not.toContain("honcho_ask");
+    expect(without).toContain("Reach for it whenever");
+  });
+
   it("is empty when no Honcho tool is available", () => {
     expect(buildPromptSection({ availableTools: new Set(["memory_search"]) } as never)).toEqual([]);
   });
