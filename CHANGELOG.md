@@ -11,6 +11,7 @@ All notable changes to `@honcho-ai/openclaw-honcho` will be documented in this f
 
 ### Changed
 - **Requires OpenClaw 2026.8.1 or later.** Before 2026.8.1, a secret that doesn't resolve, or an unset `${VAR}` in `apiKey`, would stop the gateway from starting. Older OpenClaw versions refuse this release; stay on 1.8.0 there.
+- **The agent asks Honcho before it starts work**: the memory instructions name `honcho_ask` as the first call for nearly every task, say when to skip it, and no longer tell the model to prefer the search tools. It asks one specific question at `quick` depth unless the question needs synthesis, and doesn't repeat private details in group chats. Expect more `honcho_ask` calls. The `AGENTS.md` workspace template says the same; copy it again if you use it.
 - `openclaw honcho setup` says where a saved API key is set instead of printing its first and last characters.
 
 ## [1.8.0] - Unreleased
