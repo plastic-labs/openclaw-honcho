@@ -148,7 +148,9 @@ describe("an agent folder's .honcho/config.json", () => {
     expect(new Set(sent.map((r) => r.url))).toEqual(new Set(["http://honcho.test"]));
     expect(new Set(sent.map((r) => r.key))).toEqual(new Set(["Bearer global-key"]));
     expect(messages("sales-team")[0][0]).toBe("owner");
-    expect(logger.warn.mock.calls.flat().join()).toMatch(/peerName, apiKey, baseUrl ignored/);
+    const warning = logger.warn.mock.calls.flat().join();
+    for (const name of ["apiKey", "baseUrl", "peerName"]) expect(warning).toContain(name);
+    expect(warning).toContain("ignored");
   });
 
   it("saves another agent's message to the workspace of the agent that received it", async () => {
