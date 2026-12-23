@@ -11,6 +11,7 @@ All notable changes to `@honcho-ai/openclaw-honcho` will be documented in this f
 
 ### Changed
 - **On older OpenClaw versions (2026.7.1, for example), a `${VAR}` in `apiKey` that isn't set now stops the gateway from starting.** Before, the gateway started without Honcho. Newer versions still start, with Honcho off (checked on 2026.9.1 and 2026.12.18).
+- `openclaw honcho setup` says where a saved API key is set instead of printing its first and last characters.
 
 ## [1.8.0] - Unreleased
 

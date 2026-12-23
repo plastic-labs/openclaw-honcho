@@ -161,10 +161,7 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
             if (hasExistingConfig && !options.reconfigure) {
               console.log("Existing configuration found:");
               if (savedApiKey) {
-                const maskedKey = savedApiKey.length > 8
-                  ? savedApiKey.slice(0, 4) + "..." + savedApiKey.slice(-4)
-                  : "****";
-                console.log(`  API key:      ${maskedKey}`);
+                console.log("  API key:      set in ~/.openclaw/openclaw.json");
               } else if (savedKeyRef) {
                 console.log("  API key:      set by a SecretRef");
               } else {
