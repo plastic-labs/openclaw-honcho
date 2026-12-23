@@ -37,7 +37,7 @@
     "vitest": "^2.0.0"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.4.7"
+    "openclaw": ">=2026.8.1"
   },
   "openclaw": {
     "plugin": "./openclaw.plugin.json",
@@ -45,10 +45,10 @@
       "./dist/index.js"
     ],
     "build": {
-      "openclawVersion": ">=2026.4.7"
+      "openclawVersion": ">=2026.8.1"
     },
     "compat": {
-      "pluginApi": ">=2026.4.7"
+      "pluginApi": ">=2026.8.1"
     }
   },
   "scripts": {

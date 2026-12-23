@@ -8,6 +8,8 @@ This plugin runs alongside OpenClaw's built-in memory (`memory-core`) rather tha
 
 ## Install
 
+Requires OpenClaw 2026.8.1 or later.
+
 ```bash
 openclaw plugins install @honcho-ai/openclaw-honcho
 openclaw plugins enable openclaw-honcho
@@ -118,7 +120,7 @@ On its first start, 1.8.0 writes `hosts.openclaw` with the peer 1.7.0 used (`own
 }
 ```
 
-If the ref doesn't resolve, nothing is sent to Honcho: the plugin doesn't fall back to `HONCHO_API_KEY` or a sign-in, which could belong to another account. Older OpenClaw versions (2026.7.1, for example) refuse to start the gateway instead, also when a `${VAR}` in `apiKey` isn't set. After changing the secret, restart the gateway; `openclaw secrets reload` doesn't reach a running plugin.
+If the ref doesn't resolve, nothing is sent to Honcho: the plugin doesn't fall back to `HONCHO_API_KEY` or a sign-in, which could belong to another account. After changing the secret, restart the gateway; `openclaw secrets reload` doesn't reach a running plugin.
 
 ### Removed in 1.8.0
 

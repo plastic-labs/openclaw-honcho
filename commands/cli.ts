@@ -190,9 +190,7 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
                 const keyInput = await ask("API key (press Enter if your server has auth off): ");
                 resolvedApiKey = keyInput.trim();
               } else if (choice === "2") {
-                const apiKeyDefault = savedApiKey
-                  ? ` [${savedApiKey.slice(0, 4)}...${savedApiKey.slice(-4)}]`
-                  : savedKeyRef ? " [keep the SecretRef]" : "";
+                const apiKeyDefault = savedApiKey ? " [keep the saved key]" : savedKeyRef ? " [keep the SecretRef]" : "";
                 resolvedApiKey = (await ask(`Honcho API key${apiKeyDefault}: `)).trim() || savedApiKey;
                 useKeyRef = !resolvedApiKey && !!savedKeyRef;
                 resolvedBaseUrl = "https://api.honcho.dev";
