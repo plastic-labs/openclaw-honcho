@@ -1,5 +1,6 @@
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
+import { MemoryPausedError } from "../agent-folder.js";
 import type { PluginState } from "../state.js";
 import {
   classifySession,
@@ -108,7 +109,7 @@ export async function flushMessages(
   if (turnStart < 0) return 0;
   const turn = messages.slice(turnStart);
 
-  const agentId = ctx.agentId ?? state.resolveDefaultAgentId();
+  const agentId = ctx.agentId ?? agentIdOfSessionKey(ctx.sessionKey) ?? state.resolveDefaultAgentId();
   const openclawSessionKey = normalizeSessionKey(ctx.sessionKey);
   const sessionClass = classifySession(openclawSessionKey);
   const isSubagent = isSubagentSession(ctx);
@@ -120,11 +121,12 @@ export async function flushMessages(
   // Active-memory recall prompts are lookups, never a participant speaking (#161).
   if (isMemoryRecallRun(ctx)) return 0;
 
-  await state.ensureInitialized();
-  const agentPeer = await state.getAgentPeer(agentId);
+  const memory = state.forAgent({ agentId });
+  await memory.ensureInitialized();
+  const agentPeer = await memory.getAgentPeer(agentId);
   const parentPeer =
     isSubagent && parentAgentId && parentAgentId !== agentId
-      ? await state.getAgentPeer(parentAgentId)
+      ? await memory.getAgentPeer(parentAgentId)
       : null;
 
   // Sender of the turn's user message: the run's ctx.senderId, the inline
@@ -133,14 +135,14 @@ export async function flushMessages(
     provenance?.kind === "inter_session"
       ? /^agent:([^:]+)/.exec(provenance.sourceSessionKey ?? "")?.[1]?.toLowerCase()
       : undefined;
-  const sourceAgentPeer = sourceAgentId ? await state.getAgentPeer(sourceAgentId) : null;
+  const sourceAgentPeer = sourceAgentId ? await memory.getAgentPeer(sourceAgentId) : null;
   const senderId =
     (typeof ctx.senderId === "string" && ctx.senderId.length > 0 ? ctx.senderId : undefined) ??
     extractSenderId(getRawContent(turn[0]));
   // Named by OpenClaw's sessionId; senders on the shared DM key get their own (session-name.ts).
-  const sessionKey = state.sessionName(hookSessionContext({ ...ctx, agentId }, senderId));
+  const sessionKey = memory.sessionName(hookSessionContext({ ...ctx, agentId }, senderId));
 
-  const participantPeer = sourceAgentPeer ?? (await state.getParticipantPeer(senderId));
+  const participantPeer = sourceAgentPeer ?? (await memory.getParticipantPeer(senderId));
 
   // Relays from another agent's session (CLI runs carry only the text header):
   // filed under that agent's peer, never the human's (#171).
@@ -149,14 +151,14 @@ export async function flushMessages(
     if ((m as { role?: unknown })?.role !== "user") continue;
     const relay = parseInterSessionRelay(getRawContent(m));
     const relayAgent = relay && !relay.isUser ? agentIdOfSessionKey(relay.sourceSession) : undefined;
-    if (relayAgent && !relayPeers.has(relayAgent)) relayPeers.set(relayAgent, await state.getAgentPeer(relayAgent));
+    if (relayAgent && !relayPeers.has(relayAgent)) relayPeers.set(relayAgent, await memory.getAgentPeer(relayAgent));
   }
 
   const extracted = extractMessages(
     turn,
     participantPeer,
     agentPeer,
-    state.cfg.noisePatterns,
+    memory.cfg.noisePatterns,
     undefined,
     () => senderId,
     (relay) => {
@@ -166,7 +168,7 @@ export async function flushMessages(
   );
   if (extracted.length === 0) return 0;
 
-  let session = await state.honcho.session(sessionKey);
+  let session = await memory.honcho.session(sessionKey);
   const meta = await session.getMetadata();
   const existingMeta: Record<string, unknown> =
     meta && typeof meta === "object" ? (meta as Record<string, unknown>) : {};
@@ -177,7 +179,7 @@ export async function flushMessages(
     const scopes = await sessionScopes(ctx.workspaceDir);
     if (scopes.length) {
       try {
-        session = await state.honcho.session(sessionKey, { scopes });
+        session = await memory.honcho.session(sessionKey, { scopes });
       } catch (error) {
         warnScopeJoinFailed(api, error);
       }
@@ -187,7 +189,7 @@ export async function flushMessages(
   // Every peer is reasoned about from its own messages; nobody models anyone else.
   const own = { observeMe: true, observeOthers: false };
   const peerConfigs: Array<[string, { observeMe: boolean; observeOthers: boolean }]> = [
-    [state.cfg.peerName, own],
+    [memory.cfg.peerName, own],
     [agentPeer.id, own],
   ];
   for (const peer of [participantPeer, ...relayPeers.values()]) {
@@ -214,7 +216,7 @@ export async function flushMessages(
     openclawSessionKey,
     sessionClass,
     ...(ctx.messageProvider ? { messageProvider: ctx.messageProvider } : {}),
-    ...(ctx.sessionId ? { openclawSessionId: state.sessionAliases.rootOf(ctx.sessionId), lastSessionId: ctx.sessionId } : {}),
+    ...(ctx.sessionId ? { openclawSessionId: memory.sessionAliases.rootOf(ctx.sessionId), lastSessionId: ctx.sessionId } : {}),
     ...(isSubagent ? { isSubagent: true, ...(parentPeer ? { parentPeerId: parentPeer.id } : {}) } : {}),
     peerObservation: PEER_OBSERVATION,
     // Last human sender; tools use it to resolve the session's participant peer.
@@ -231,6 +233,7 @@ export function registerCaptureHook(api: OpenClawPluginApi, state: PluginState):
     try {
       await flushMessages(api, state, event.messages, ctx);
     } catch (error) {
+      if (error instanceof MemoryPausedError) return;
       api.logger.error(`[honcho] Failed to save messages to Honcho: ${error}`);
       if (error instanceof Error) {
         api.logger.error(`[honcho] Stack: ${error.stack}`);

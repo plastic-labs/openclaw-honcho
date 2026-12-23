@@ -27,7 +27,7 @@
     "openclaw.plugin.json"
   ],
   "dependencies": {
-    "@honcho-ai/harness-plugin-core": "^0.2.0",
+    "@honcho-ai/harness-plugin-core": "^0.3.0",
     "@honcho-ai/sdk": "^2.11.0",
     "@sinclair/typebox": "^0.32.0"
   },

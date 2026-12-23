@@ -11,6 +11,8 @@ import { ensureFreshCredential, migrateHost, saveHost } from "@honcho-ai/harness
 import { createHonchoClient, setClientApiKey } from "./honcho-client.js";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
+import { MemoryPausedError, agentFolder, firstReport, type AgentFolder } from "./agent-folder.js";
+import { agentIdOfSessionKey } from "./helpers.js";
 import { CLI_SIGN_IN_NOTICE, HOST, LEGACY_READER, honchoConfigSchema, sharedConfigPath, type HonchoConfig } from "./config.js";
 import { SessionAliases, honchoSessionName, type SessionNameContext } from "./session-name.js";
 import {
@@ -50,9 +52,18 @@ export type ToolRequester = {
   senderIsOwner?: boolean;
 };
 
+/** Which agent a hook or tool call runs as. */
+export type AgentRef = { agentId?: string; sessionKey?: string };
+
+/** Memory in one Honcho workspace. Agents share one unless a folder config says otherwise (`forAgent`). */
 export type PluginState = {
   honcho: Honcho;
+  /** `workspaceId` is this state's; the rest is the same everywhere. */
   cfg: HonchoConfig;
+  /** The state for the workspace this agent's memory lives in. Throws `MemoryPausedError` when its folder config is broken. */
+  forAgent: (ref: AgentRef) => PluginState;
+  /** The agent's own `.honcho/config.json`, or null. */
+  agentFolder: (agentId: string) => AgentFolder | null;
   /** Cache of resolved participant peers, keyed by channel peer ID (or OWNER_ID for default).
    * "Participant" intentionally generalizes over humans AND non-agent bots/agents in group
    * chats — anyone in the conversation who isn't the local OpenClaw agent peer. */
@@ -135,11 +146,8 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
     }
   }
 
-  const honcho = createHonchoClient({
-    apiKey: cfg.apiKey,
-    baseUrl: cfg.baseUrl,
-    workspaceId: cfg.workspaceId,
-  });
+  // One state per Honcho workspace, built when an agent first needs it.
+  const states = new Map<string, PluginState>();
 
   // OAuth access tokens expire; a gateway outlives them. Refresh shortly before.
   let tokenExpiresAt = 0;
@@ -157,7 +165,10 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
     tokenExpiresAt = cred.expiresAt ?? 0;
     if (cred.token !== cfg.apiKey) {
       cfg.apiKey = cred.token;
-      setClientApiKey(honcho, cred.token);
+      for (const s of states.values()) {
+        s.cfg.apiKey = cred.token;
+        setClientApiKey(s.honcho, cred.token);
+      }
     }
     if (cred.reauthRequired && !warnedReauth) {
       warnedReauth = true;
@@ -174,32 +185,7 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
     loadPeersFileSync(peersFilePath),
   );
 
-  // Promise-based init lock to prevent concurrent ensureInitialized() races.
-  // Without this, two concurrent hooks entering init simultaneously can corrupt
-  // workspace metadata. Errors propagate to all waiters.
-  let initPromise: Promise<void> | null = null;
-
-  const state: PluginState = {
-    honcho,
-    cfg,
-    participantPeers: new Map<string, Peer>(),
-    agentPeers: new Map<string, Peer>(),
-    agentPeerMap: {},
-    turnProvenance: new Map<string, TurnProvenance>(),
-    initialized: false,
-    api,
-    peersPersister,
-    sessionAliases,
-    // Read per call: OpenClaw's `session` config names the shared key (mainKey, global scope).
-    sessionName: (ctx) => honchoSessionName(ctx, sessionAliases.baseOf, resolveDefaultAgentId, api.config?.session),
-    ensureInitialized,
-    getAgentPeer,
-    getParticipantPeer,
-    resolveSessionParticipantPeer,
-    resolveToolParticipantPeer,
-    isParticipantPeerId,
-    resolveDefaultAgentId,
-  };
+  const turnProvenance = new Map<string, TurnProvenance>();
 
   function resolveDefaultAgentId(): string {
     const agents = api.config?.agents?.list;
@@ -208,148 +194,233 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
     return (defaultAgent?.id ?? "main").toLowerCase().trim() || "main";
   }
 
-  async function ensureInitialized(): Promise<void> {
-    await refreshCredential();
-    if (state.initialized) return;
-    if (initPromise) return initPromise;
-    initPromise = doInit();
-    try {
-      await initPromise;
-    } catch (err) {
-      // Reset so next caller retries instead of getting a stale rejection.
-      initPromise = null;
-      throw err;
-    }
+  /** The agent's configured folder, by id: a sandboxed run's own directory can be a copy. */
+  function folderOf(agentId: string): AgentFolder | null {
+    const resolveDir = api.runtime?.agent?.resolveAgentWorkspaceDir;
+    if (!resolveDir) return null;
+    return agentFolder(resolveDir(api.config, agentId), cfg.peerName);
   }
 
-  async function doInit(): Promise<void> {
-
-    const wsMeta = await honcho.getMetadata();
-    state.agentPeerMap = (wsMeta.agentPeerMap as Record<string, string>) ?? {};
-
-    const defaultId = resolveDefaultAgentId();
-    if (Object.keys(state.agentPeerMap).length === 0) {
-      state.agentPeerMap[defaultId] = `agent-${defaultId}`;
-      await honcho.setMetadata({ ...wsMeta, agentPeerMap: state.agentPeerMap });
-    } else if (Object.values(state.agentPeerMap).includes(LEGACY_PEER_ID) && !state.agentPeerMap[defaultId]) {
-      state.agentPeerMap[defaultId] = LEGACY_PEER_ID;
-      await honcho.setMetadata({ ...wsMeta, agentPeerMap: state.agentPeerMap });
-    }
-
-    // Create default "owner" peer
-    const defaultPeer = await honcho.peer(cfg.peerName, { metadata: {} });
-    state.participantPeers.set(cfg.peerName, defaultPeer);
-
-    state.initialized = true;
-  }
-
-  async function ensureOwnerPeer(): Promise<Peer> {
-    let peer = state.participantPeers.get(cfg.peerName);
-    if (peer) return peer;
-    peer = await honcho.peer(cfg.peerName, { metadata: {} });
-    state.participantPeers.set(cfg.peerName, peer);
-    return peer;
-  }
-
-  async function getParticipantPeer(channelPeerId?: string): Promise<Peer> {
-    if (!channelPeerId) return ensureOwnerPeer();
-
-    // Known senders resolve via the peers file. Unknown senders auto-seed
-    // per the persister's defaultUnknownPolicy: legacy installs merge into
-    // the owner peer; fresh installs mint a distinct participant-<sanitized> peer.
-    let peer = state.participantPeers.get(channelPeerId);
-    if (peer) return peer;
-
-    const wasInFile = channelPeerId in peersPersister.peers;
-    const resolvedPeerId = resolveParticipantPeerId(channelPeerId, peersPersister, cfg.peerName);
-    const autoSeeded = !wasInFile && resolvedPeerId !== cfg.peerName;
-
-    if (resolvedPeerId === cfg.peerName) {
-      peer = await ensureOwnerPeer();
-    } else {
-      const metadata: Record<string, unknown> = { channelPeerId };
-      if (autoSeeded) metadata.autoSeeded = true;
-      peer = await honcho.peer(resolvedPeerId, { metadata });
-    }
-    state.participantPeers.set(channelPeerId, peer);
-    return peer;
-  }
-
-  async function resolveSessionParticipantPeer(sessionKey: string): Promise<Peer> {
-    const session = await honcho.session(sessionKey);
-    const meta = await session.getMetadata();
-    if (meta && typeof meta === "object") {
-      const senderId = (meta as Record<string, unknown>).participantSenderId;
-      if (typeof senderId === "string" && senderId.length > 0) {
-        return await getParticipantPeer(senderId);
-      }
-    }
-    return await getParticipantPeer();
-  }
-
-  async function resolveToolParticipantPeer(requester: ToolRequester, sessionKey: string): Promise<Peer> {
-    // Session metadata names whoever capture saw last, which in a shared
-    // session is often not the person asking. The tool context names the
-    // requester for this run, the same sender capture will attribute it to.
-    const senderId = requester.requesterSenderId?.trim();
-    if (senderId) return getParticipantPeer(senderId);
-    // Operator turns (TUI, Control UI) carry no sender id; capture files them
-    // under the owner peer, so read them back from there.
-    if (requester.senderIsOwner === true) return getParticipantPeer();
-    // Hosts that report neither: the last captured sender is the best guess.
-    return resolveSessionParticipantPeer(sessionKey);
-  }
-
-  function isParticipantPeerId(peerId: string): boolean {
-    if (peerId === cfg.peerName) return true;
-    // Check if this peer ID is a known participant peer
-    for (const [, peer] of state.participantPeers) {
-      if (peer.id === peerId) return true;
-    }
-    return false;
-  }
-
-  async function getAgentPeer(agentId?: string): Promise<Peer> {
-    const id = (agentId || resolveDefaultAgentId()).toLowerCase().trim() || "main";
-
-    let peer = state.agentPeers.get(id);
-    if (peer) return peer;
-
-    let peerId = state.agentPeerMap[id];
-
-    if (!peerId) {
-      const allPeers = await honcho.peers();
-      for await (const p of allPeers) {
-        if (p.id === cfg.peerName) continue;
-        const meta = await p.getMetadata();
-        if (meta?.agentId === id) {
-          peerId = p.id;
-          api.logger.info(`[honcho] Recovered peer "${peerId}" for renamed agent "${id}"`);
-          break;
+  function forAgent(ref: AgentRef): PluginState {
+    const id = (ref.agentId || agentIdOfSessionKey(ref.sessionKey) || resolveDefaultAgentId()).toLowerCase().trim();
+    const folder = folderOf(id);
+    if (!folder) return stateFor(cfg.workspaceId);
+    const paused = folder.problem ? new MemoryPausedError(id, folder.problem) : null;
+    if (firstReport(id)) {
+      if (paused) api.logger.warn(`[honcho] ${paused.message}`);
+      else {
+        const uses = `workspace "${folder.workspace ?? cfg.workspaceId}"${folder.aiPeer ? `, AI peer "${folder.aiPeer}"` : ""}`;
+        api.logger.info(`[honcho] Agent "${id}" uses ${uses} (${folder.path}).`);
+        if (folder.ignored.length) {
+          api.logger.warn(
+            `[honcho] ${folder.path}: ${folder.ignored.join(", ")} ignored. An agent's folder can only set workspace and aiPeer.`,
+          );
         }
       }
     }
-
-    if (!peerId) {
-      peerId = `agent-${id}`;
-    }
-
-    if (state.agentPeerMap[id] !== peerId) {
-      state.agentPeerMap[id] = peerId;
-      const wsMeta = await honcho.getMetadata();
-      await honcho.setMetadata({ ...wsMeta, agentPeerMap: state.agentPeerMap });
-    }
-
-    peer = await honcho.peer(peerId);
-    state.agentPeers.set(id, peer);
-
-    const existingMeta = await peer.getMetadata();
-    if (existingMeta.agentId !== id) {
-      await peer.setMetadata({ ...existingMeta, agentId: id });
-    }
-
-    return peer;
+    if (paused) throw paused;
+    return stateFor(folder.workspace ?? cfg.workspaceId);
   }
 
-  return state;
+  function stateFor(workspaceId: string): PluginState {
+    let state = states.get(workspaceId);
+    if (!state) {
+      state = createWorkspaceState({ ...cfg, workspaceId }, workspaceId === cfg.workspaceId);
+      states.set(workspaceId, state);
+    }
+    return state;
+  }
+
+  return stateFor(cfg.workspaceId);
+
+  function createWorkspaceState(cfg: HonchoConfig, isDefault: boolean): PluginState {
+    const honcho = createHonchoClient({
+      apiKey: cfg.apiKey,
+      baseUrl: cfg.baseUrl,
+      workspaceId: cfg.workspaceId,
+    });
+
+    // Promise-based init lock to prevent concurrent ensureInitialized() races.
+    // Without this, two concurrent hooks entering init simultaneously can corrupt
+    // workspace metadata. Errors propagate to all waiters.
+    let initPromise: Promise<void> | null = null;
+
+    const state: PluginState = {
+      honcho,
+      cfg,
+      forAgent,
+      agentFolder: folderOf,
+      participantPeers: new Map<string, Peer>(),
+      agentPeers: new Map<string, Peer>(),
+      agentPeerMap: {},
+      turnProvenance,
+      initialized: false,
+      api,
+      peersPersister,
+      sessionAliases,
+      // Read per call: OpenClaw's `session` config names the shared key (mainKey, global scope).
+      sessionName: (ctx) => honchoSessionName(ctx, sessionAliases.baseOf, resolveDefaultAgentId, api.config?.session),
+      ensureInitialized,
+      getAgentPeer,
+      getParticipantPeer,
+      resolveSessionParticipantPeer,
+      resolveToolParticipantPeer,
+      isParticipantPeerId,
+      resolveDefaultAgentId,
+    };
+
+    async function ensureInitialized(): Promise<void> {
+      await refreshCredential();
+      if (state.initialized) return;
+      if (initPromise) return initPromise;
+      initPromise = doInit();
+      try {
+        await initPromise;
+      } catch (err) {
+        // Reset so next caller retries instead of getting a stale rejection.
+        initPromise = null;
+        throw err;
+      }
+    }
+
+    async function doInit(): Promise<void> {
+
+      const wsMeta = await honcho.getMetadata();
+      state.agentPeerMap = (wsMeta.agentPeerMap as Record<string, string>) ?? {};
+
+      // The default agent's peer is seeded where it lives by default, not in another agent's own workspace.
+      const defaultId = resolveDefaultAgentId();
+      if (isDefault && Object.keys(state.agentPeerMap).length === 0) {
+        state.agentPeerMap[defaultId] = `agent-${defaultId}`;
+        await honcho.setMetadata({ ...wsMeta, agentPeerMap: state.agentPeerMap });
+      } else if (isDefault && Object.values(state.agentPeerMap).includes(LEGACY_PEER_ID) && !state.agentPeerMap[defaultId]) {
+        state.agentPeerMap[defaultId] = LEGACY_PEER_ID;
+        await honcho.setMetadata({ ...wsMeta, agentPeerMap: state.agentPeerMap });
+      }
+
+      // Create default "owner" peer
+      const defaultPeer = await honcho.peer(cfg.peerName, { metadata: {} });
+      state.participantPeers.set(cfg.peerName, defaultPeer);
+
+      state.initialized = true;
+    }
+
+    async function ensureOwnerPeer(): Promise<Peer> {
+      let peer = state.participantPeers.get(cfg.peerName);
+      if (peer) return peer;
+      peer = await honcho.peer(cfg.peerName, { metadata: {} });
+      state.participantPeers.set(cfg.peerName, peer);
+      return peer;
+    }
+
+    async function getParticipantPeer(channelPeerId?: string): Promise<Peer> {
+      if (!channelPeerId) return ensureOwnerPeer();
+
+      // Known senders resolve via the peers file. Unknown senders auto-seed
+      // per the persister's defaultUnknownPolicy: legacy installs merge into
+      // the owner peer; fresh installs mint a distinct participant-<sanitized> peer.
+      let peer = state.participantPeers.get(channelPeerId);
+      if (peer) return peer;
+
+      const wasInFile = channelPeerId in peersPersister.peers;
+      const resolvedPeerId = resolveParticipantPeerId(channelPeerId, peersPersister, cfg.peerName);
+      const autoSeeded = !wasInFile && resolvedPeerId !== cfg.peerName;
+
+      if (resolvedPeerId === cfg.peerName) {
+        peer = await ensureOwnerPeer();
+      } else {
+        const metadata: Record<string, unknown> = { channelPeerId };
+        if (autoSeeded) metadata.autoSeeded = true;
+        peer = await honcho.peer(resolvedPeerId, { metadata });
+      }
+      state.participantPeers.set(channelPeerId, peer);
+      return peer;
+    }
+
+    async function resolveSessionParticipantPeer(sessionKey: string): Promise<Peer> {
+      const session = await honcho.session(sessionKey);
+      const meta = await session.getMetadata();
+      if (meta && typeof meta === "object") {
+        const senderId = (meta as Record<string, unknown>).participantSenderId;
+        if (typeof senderId === "string" && senderId.length > 0) {
+          return await getParticipantPeer(senderId);
+        }
+      }
+      return await getParticipantPeer();
+    }
+
+    async function resolveToolParticipantPeer(requester: ToolRequester, sessionKey: string): Promise<Peer> {
+      // Session metadata names whoever capture saw last, which in a shared
+      // session is often not the person asking. The tool context names the
+      // requester for this run, the same sender capture will attribute it to.
+      const senderId = requester.requesterSenderId?.trim();
+      if (senderId) return getParticipantPeer(senderId);
+      // Operator turns (TUI, Control UI) carry no sender id; capture files them
+      // under the owner peer, so read them back from there.
+      if (requester.senderIsOwner === true) return getParticipantPeer();
+      // Hosts that report neither: the last captured sender is the best guess.
+      return resolveSessionParticipantPeer(sessionKey);
+    }
+
+    function isParticipantPeerId(peerId: string): boolean {
+      if (peerId === cfg.peerName) return true;
+      // Check if this peer ID is a known participant peer
+      for (const [, peer] of state.participantPeers) {
+        if (peer.id === peerId) return true;
+      }
+      return false;
+    }
+
+    async function getAgentPeer(agentId?: string): Promise<Peer> {
+      const id = (agentId || resolveDefaultAgentId()).toLowerCase().trim() || "main";
+
+      let peer = state.agentPeers.get(id);
+      if (peer) return peer;
+
+      // Named by the agent's folder. Not recorded in the workspace, so removing the file undoes it.
+      const named = folderOf(id)?.aiPeer;
+      if (named) {
+        peer = await honcho.peer(named);
+        state.agentPeers.set(id, peer);
+        return peer;
+      }
+
+      let peerId = state.agentPeerMap[id];
+
+      if (!peerId) {
+        const allPeers = await honcho.peers();
+        for await (const p of allPeers) {
+          if (p.id === cfg.peerName) continue;
+          const meta = await p.getMetadata();
+          if (meta?.agentId === id) {
+            peerId = p.id;
+            api.logger.info(`[honcho] Recovered peer "${peerId}" for renamed agent "${id}"`);
+            break;
+          }
+        }
+      }
+
+      if (!peerId) {
+        peerId = `agent-${id}`;
+      }
+
+      if (state.agentPeerMap[id] !== peerId) {
+        state.agentPeerMap[id] = peerId;
+        const wsMeta = await honcho.getMetadata();
+        await honcho.setMetadata({ ...wsMeta, agentPeerMap: state.agentPeerMap });
+      }
+
+      peer = await honcho.peer(peerId);
+      state.agentPeers.set(id, peer);
+
+      const existingMeta = await peer.getMetadata();
+      if (existingMeta.agentId !== id) {
+        await peer.setMetadata({ ...existingMeta, agentId: id });
+      }
+
+      return peer;
+    }
+
+    return state;
+  }
 }

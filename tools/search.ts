@@ -40,10 +40,11 @@ export function registerSearchTool(api: OpenClawPluginApi, state: PluginState): 
           maxDistance?: number;
         };
 
-        await state.ensureInitialized();
-        const participantPeer = await state.resolveToolParticipantPeer(
+        const memory = state.forAgent(toolCtx);
+        await memory.ensureInitialized();
+        const participantPeer = await memory.resolveToolParticipantPeer(
           toolCtx,
-          state.sessionName(toolSessionContext(toolCtx)),
+          memory.sessionName(toolSessionContext(toolCtx)),
         );
 
         const representation = await participantPeer.representation({

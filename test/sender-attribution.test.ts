@@ -35,6 +35,7 @@ function createMockState() {
   const makePeer = (id: string) => ({ id, message: (text: string) => ({ peerId: id, text }) });
 
   const state = {
+    forAgent() { return this; },
     cfg: { noisePatterns: [], peerName: "owner", ownerObserveOthers: false, captureSystemRuns: false },
     honcho: { session: vi.fn(async () => session) },
     turnProvenance: new Map(),

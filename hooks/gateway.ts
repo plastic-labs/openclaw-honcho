@@ -1,5 +1,6 @@
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
+import { configuredAgentIds } from "../helpers.js";
 import type { PluginState } from "../state.js";
 import { getPluginVersion } from "../honcho-client.js";
 
@@ -93,6 +94,15 @@ export function registerGatewayHook(api: OpenClawPluginApi, state: PluginState):
     warnIfConversationAccessMissing(api);
     await clearLegacyMemorySlot(api);
     void checkForUpdate(api.logger);
+
+    // Read every agent's folder config before any agent runs, so one can't change its own for this run.
+    for (const agentId of configuredAgentIds(api.config, state.resolveDefaultAgentId())) {
+      try {
+        state.forAgent({ agentId });
+      } catch {
+        // Paused, and logged with the reason.
+      }
+    }
 
     api.logger.info("Initializing Honcho memory...");
     try {

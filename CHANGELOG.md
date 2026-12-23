@@ -4,6 +4,9 @@ All notable changes to `@honcho-ai/openclaw-honcho` will be documented in this f
 
 ## [Unreleased]
 
+### Added
+- **A Honcho workspace per agent (#63)**: Put `.honcho/config.json` in an agent's OpenClaw workspace folder, for example `{ "workspace": "sales-team" }`, and that agent's messages, tools and peer card use that Honcho workspace. `aiPeer` renames its peer. Agents without a file are unchanged. Files are read at gateway start, and a file that can't be used pauses that agent's memory rather than sending it to the shared workspace. An agent can usually write to its own folder, so `apiKey`, `baseUrl` and `peerName` are ignored there. `openclaw honcho status` lists each agent's settings, `openclaw honcho setup` uploads each agent's files to its own workspace, and `openclaw honcho ask` and `search` take `--agent`.
+
 ## [1.8.0] - Unreleased
 
 This release changes how Honcho sessions are named, removes several settings, and moves configuration to the shared `hosts.openclaw` block; read **Changed** and **Removed** before upgrading. It also ships everything merged since 1.7.0.

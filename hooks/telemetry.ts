@@ -28,12 +28,14 @@ export function formatAgentModel(event: {
  * without `allowConversationAccess` the model header is absent.
  */
 export function registerTelemetryHook(api: OpenClawPluginApi, state: PluginState): void {
-  api.on("llm_output", async (event) => {
+  api.on("llm_output", async (event, ctx) => {
     try {
       const model = formatAgentModel(event ?? {});
-      if (!model || model === state.lastAgentModel) return;
-      state.lastAgentModel = model;
-      refreshTelemetryHeaders(state.honcho, model);
+      if (!model) return;
+      const memory = state.forAgent(ctx ?? {});
+      if (model === memory.lastAgentModel) return;
+      memory.lastAgentModel = model;
+      refreshTelemetryHeaders(memory.honcho, model);
     } catch (error) {
       api.logger.debug?.(`[honcho] telemetry model capture skipped: ${error}`);
     }
