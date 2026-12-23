@@ -8,6 +8,7 @@ All notable changes to `@honcho-ai/openclaw-honcho` will be documented in this f
 
 ### Added
 - **`apiKey` can be a SecretRef (#179)**: OpenClaw resolves it for the gateway, and `openclaw honcho status`, `ask`, `search` and `setup` resolve it themselves. `setup` keeps the ref and never writes the key behind it to disk. If the ref doesn't resolve, nothing is sent to Honcho; the plugin doesn't fall back to `HONCHO_API_KEY` or a sign-in.
+- **The agent says when the Honcho account is out of credits**: in one-on-one chats it tells the person once when saving pauses, with Honcho's reason and the billing link, and once when it is back. `openclaw honcho status` shows the reason, and the gateway log has one line for each turn that wasn't saved.
 
 ### Changed
 - **Requires OpenClaw 2026.8.1 or later.** Before 2026.8.1, a secret that doesn't resolve, or an unset `${VAR}` in `apiKey`, would stop the gateway from starting. Older OpenClaw versions refuse this release; stay on 1.8.0 there.

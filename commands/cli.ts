@@ -16,6 +16,7 @@ import {
 } from "@honcho-ai/harness-plugin-core";
 import { HOST, LEGACY_READER, sharedConfigPath } from "../config.js";
 import { createHonchoClient, setClientApiKey } from "../honcho-client.js";
+import { pauseReason } from "../pause.js";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
@@ -575,6 +576,8 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
             console.log(`  Workspace: ${state.cfg.workspaceId}`);
             console.log(`  Default agent: ${state.resolveDefaultAgentId()} → peer "${defaultPeer.id}"`);
             console.log(`  Agent peers mapped: ${Object.keys(state.agentPeerMap).join(", ") || "(none)"}`);
+            const paused = pauseReason();
+            if (paused) console.log(`  Memory is paused and chats aren't being saved. ${paused}`);
           } catch (error) {
             console.error(`Failed to connect: ${error}`);
           }
