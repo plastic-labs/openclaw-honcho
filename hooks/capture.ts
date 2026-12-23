@@ -15,6 +15,7 @@ import {
   sessionScopes,
 } from "../helpers.js";
 import type { Peer } from "@honcho-ai/sdk";
+import { outOfCredits, setPaused } from "../pause.js";
 import { hookSessionContext, provenanceKey } from "../session-name.js";
 import { subagentParentMap } from "./subagent.js";
 
@@ -229,8 +230,14 @@ export function registerCaptureHook(api: OpenClawPluginApi, state: PluginState):
     if (!event.success || !event.messages?.length) return;
 
     try {
-      await flushMessages(api, state, event.messages, ctx);
+      if (await flushMessages(api, state, event.messages, ctx)) setPaused();
     } catch (error) {
+      const reason = outOfCredits(error);
+      if (reason) {
+        setPaused(reason);
+        api.logger.warn(`[honcho] Memory is paused, so this turn wasn't saved. ${reason}`);
+        return;
+      }
       api.logger.error(`[honcho] Failed to save messages to Honcho: ${error}`);
       if (error instanceof Error) {
         api.logger.error(`[honcho] Stack: ${error.stack}`);

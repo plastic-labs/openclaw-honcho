@@ -1,7 +1,8 @@
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
-import { extractSenderId, isGroupSession, isMemoryRecallRun, isSystemRun } from "../helpers.js";
+import { extractSenderId, isGroupSession, isMemoryRecallRun, isSubagentSession, isSystemRun } from "../helpers.js";
+import { pauseNote } from "../pause.js";
 import { hookSessionContext, provenanceKey } from "../session-name.js";
 
 /** Most sessions a gateway keeps a fetched peer card for. */
@@ -74,11 +75,12 @@ export function registerContextHook(api: OpenClawPluginApi, state: PluginState):
         if (cards.size >= MAX_CACHED_CARDS) cards.delete(cards.keys().next().value!);
         cards.set(cacheKey, section);
       }
-      if (!section) return;
+      const note = isSubagentSession(ctx) ? "" : pauseNote(sessionName);
+      if (!section && !note) return;
 
-      // appendSystemContext keeps other plugins' prompt contributions and is
-      // stable for the whole session, so the provider's prompt cache holds.
-      return { appendSystemContext: section };
+      // appendSystemContext keeps other plugins' prompt contributions and is stable for the
+      // whole session, except when saving pauses or resumes, so the provider's prompt cache holds.
+      return { appendSystemContext: [section, note].filter(Boolean).join("\n\n") };
     } catch (error) {
       api.logger.warn?.(`[honcho] Failed to fetch the peer card: ${error}`);
       return;

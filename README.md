@@ -350,6 +350,10 @@ qmd query "test"
 
 Run `openclaw plugins inspect openclaw-honcho --runtime` and check `status` and `activationReason`. The plugin needs `plugins.entries.openclaw-honcho.enabled` set to `true` and `hooks.allowConversationAccess` set to `true`; it does not need the memory slot. Fix with `openclaw plugins enable openclaw-honcho`, then `openclaw gateway restart`.
 
+### The agent says memory is paused
+
+The Honcho account is out of credits, so Honcho refuses to save messages and answer `honcho_ask`. Add credits at the link in the message; saving starts again with the next message. Messages from while it was paused are not saved later. `openclaw honcho status` shows whether memory is paused.
+
 ### OpenClaw 2026.4.5: Hooks silently stop firing
 
 OpenClaw 2026.4.5 has a plugin loader bug where reentrant provider snapshot loads during initialization can cause hooks to register into a registry that is later discarded. The result is that `agent_end` (and potentially other hooks) never fire — the plugin appears loaded and no errors are logged, but no sessions are written to Honcho.
