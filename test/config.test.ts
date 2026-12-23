@@ -147,6 +147,14 @@ describe("Honcho configuration", () => {
     expect(parseHonchoConfig({ apiKey: "plugin-key" })).toMatchObject({ apiKey: "plugin-key", credentialSource: "pluginConfig" });
   });
 
+  it("an unresolved SecretRef apiKey never falls back to another credential", () => {
+    env.write({ apiKey: "top-level-key", hosts: { openclaw: { apiKey: "block-key", schemaVersion: 2 } } });
+    process.env.HONCHO_API_KEY = "env-key";
+    const cfg = parseHonchoConfig({ apiKey: { source: "env", provider: "default", id: "MISSING" } });
+    expect(cfg).toMatchObject({ apiKeyUnresolved: true, cliSignInOnly: false });
+    expect(cfg.apiKey).toBeUndefined();
+  });
+
   it("never reads the honcho CLI's top-level key or URL (1.7.0 didn't either)", () => {
     env.write({ apiKey: "hch-shared", environmentUrl: "http://localhost:8000" });
     const cfg = parseHonchoConfig({});

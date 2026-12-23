@@ -24,13 +24,27 @@
       "honcho_workspace_chat"
     ]
   },
+  "configContracts": {
+    "secretInputs": {
+      "paths": [
+        {
+          "path": "apiKey",
+          "expected": "string",
+          "ownerKind": "capability"
+        }
+      ]
+    }
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
     "properties": {
       "apiKey": {
-        "type": "string",
-        "description": "Honcho API key. Leave unset to use `openclaw honcho setup` sign-in (stored in hosts.openclaw in ~/.honcho/config.json), HONCHO_API_KEY, or hosts.openclaw.apiKey."
+        "type": [
+          "string",
+          "object"
+        ],
+        "description": "Honcho API key, or a SecretRef. Leave unset to use `openclaw honcho setup` sign-in (stored in hosts.openclaw in ~/.honcho/config.json), HONCHO_API_KEY, or hosts.openclaw.apiKey."
       },
       "workspaceId": {
         "type": "string",
@@ -93,7 +107,7 @@
       "label": "Honcho API Key",
       "sensitive": true,
       "placeholder": "hc_...",
-      "help": "API key for Honcho (or use ${HONCHO_API_KEY}). Leave empty to sign in with `openclaw honcho setup`."
+      "help": "API key for Honcho, ${HONCHO_API_KEY}, or a SecretRef. Leave empty to sign in with `openclaw honcho setup`."
     },
     "workspaceId": {
       "label": "Workspace ID",

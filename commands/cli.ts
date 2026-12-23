@@ -15,7 +15,7 @@ import {
   suggestPeerName,
 } from "@honcho-ai/harness-plugin-core";
 import { HOST, LEGACY_READER, sharedConfigPath } from "../config.js";
-import { createHonchoClient } from "../honcho-client.js";
+import { createHonchoClient, setClientApiKey } from "../honcho-client.js";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import type { PluginState } from "../state.js";
@@ -72,6 +72,28 @@ export async function deviceSignIn(
   }
 }
 
+/**
+ * OpenClaw resolves a SecretRef `apiKey` for the gateway but not for plugin
+ * commands, so they resolve it here. Throws when there is no key behind it.
+ */
+export async function resolveApiKeyRef(api: OpenClawPluginApi, state: PluginState): Promise<void> {
+  if (!state.cfg.apiKeyUnresolved) return;
+  // @ts-ignore - resolved by openclaw runtime; missing from old OpenClaw versions
+  const sdk = await import("openclaw/plugin-sdk/secret-input-runtime").catch(() => null);
+  if (!sdk) throw new Error("this OpenClaw version can't resolve a SecretRef apiKey for commands; update OpenClaw.");
+  const { value, unresolvedRefReason } = await sdk.resolveConfiguredSecretInputString({
+    config: api.config,
+    env: process.env,
+    value: api.pluginConfig?.apiKey,
+    path: "plugins.entries.openclaw-honcho.config.apiKey",
+  });
+  if (!value) throw new Error(unresolvedRefReason ?? "the apiKey SecretRef did not resolve.");
+  state.cfg.apiKey = value;
+  state.cfg.credentialSource = "pluginConfig";
+  state.cfg.apiKeyUnresolved = false;
+  setClientApiKey(state.honcho, value);
+}
+
 export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
   api.registerCli(
     ({ program, workspaceDir }) => {
@@ -96,12 +118,14 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
               ?.["openclaw-honcho"] as Record<string, unknown>
           )?.config as Record<string, unknown> | undefined;
 
-          const savedApiKey = (existingPluginCfg?.apiKey as string) ?? "";
+          const savedKey = existingPluginCfg?.apiKey;
+          const savedApiKey = typeof savedKey === "string" ? savedKey : "";
+          const savedKeyRef = savedKey && typeof savedKey === "object" ? savedKey : undefined;
           const savedBaseUrl = (existingPluginCfg?.baseUrl as string) || state.cfg.baseUrl;
           const savedWorkspaceId = (existingPluginCfg?.workspaceId as string) || state.cfg.workspaceId;
           const sharedPath = sharedConfigPath();
           const signedIn = !!readGrant(readConfigFile(), HOST, LEGACY_READER);
-          const hasExistingConfig = !!savedApiKey || (signedIn && isCloud(savedBaseUrl));
+          const hasExistingConfig = !!savedApiKey || !!savedKeyRef || (signedIn && isCloud(savedBaseUrl));
 
           console.log("\nHoncho Setup\n");
           console.log("Honcho runs alongside OpenClaw's built-in memory-core; it does not take the memory slot.\n");
@@ -130,16 +154,16 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
 
           try {
             let resolvedApiKey: string;
+            let useKeyRef = false;
             let resolvedBaseUrl: string;
             let resolvedWorkspaceId: string;
 
             if (hasExistingConfig && !options.reconfigure) {
               console.log("Existing configuration found:");
               if (savedApiKey) {
-                const maskedKey = savedApiKey.length > 8
-                  ? savedApiKey.slice(0, 4) + "..." + savedApiKey.slice(-4)
-                  : "****";
-                console.log(`  API key:      ${maskedKey}`);
+                console.log("  API key:      set in ~/.openclaw/openclaw.json");
+              } else if (savedKeyRef) {
+                console.log("  API key:      set by a SecretRef");
               } else {
                 console.log(`  Signed in:    Honcho cloud (hosts.${HOST} in ${sharedPath})`);
               }
@@ -148,6 +172,7 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
               console.log(`  Peer:         ${state.cfg.peerName}`);
               console.log('\nRun with --reconfigure to change these.\n');
 
+              useKeyRef = !!savedKeyRef;
               resolvedApiKey = savedApiKey || state.cfg.apiKey || "";
               resolvedBaseUrl = savedBaseUrl;
               resolvedWorkspaceId = savedWorkspaceId;
@@ -165,8 +190,9 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
                 const keyInput = await ask("API key (press Enter if your server has auth off): ");
                 resolvedApiKey = keyInput.trim();
               } else if (choice === "2") {
-                const apiKeyDefault = savedApiKey ? ` [${savedApiKey.slice(0, 4)}...${savedApiKey.slice(-4)}]` : "";
+                const apiKeyDefault = savedApiKey ? " [keep the saved key]" : savedKeyRef ? " [keep the SecretRef]" : "";
                 resolvedApiKey = (await ask(`Honcho API key${apiKeyDefault}: `)).trim() || savedApiKey;
+                useKeyRef = !resolvedApiKey && !!savedKeyRef;
                 resolvedBaseUrl = "https://api.honcho.dev";
               } else {
                 const token = await deviceSignIn(console.log, sharedPath);
@@ -188,7 +214,7 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
               // install keeps no key or server there.
               const signingIn = choice !== "2" && choice !== "3";
               writePluginConfig({
-                apiKey: signingIn ? undefined : resolvedApiKey || undefined,
+                apiKey: signingIn ? undefined : useKeyRef ? savedKeyRef : resolvedApiKey || undefined,
                 baseUrl: isCloud(resolvedBaseUrl) ? undefined : resolvedBaseUrl,
                 workspaceId: resolvedWorkspaceId,
                 ...(peerInput && existingPluginCfg?.peerName !== undefined ? { peerName: peerInput } : {}),
@@ -413,7 +439,11 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
               return;
             }
 
-            // Upload files to Honcho
+            // Upload files to Honcho. The key behind a SecretRef is only used here, never saved.
+            if (useKeyRef) {
+              await resolveApiKeyRef(api, state);
+              resolvedApiKey = state.cfg.apiKey ?? "";
+            }
             const setupHoncho = createHonchoClient({
               apiKey: resolvedApiKey || undefined,
               baseUrl: resolvedBaseUrl,
@@ -537,6 +567,7 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
         .description("Show Honcho connection status")
         .action(async () => {
           try {
+            await resolveApiKeyRef(api, state);
             await state.ensureInitialized();
             const defaultPeer = await state.getAgentPeer(state.resolveDefaultAgentId());
 
@@ -555,6 +586,7 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
         .option("-p, --peer <id>", "Channel peer ID or Honcho peer ID to target (default: owner)")
         .action(async (question: string, options: { peer?: string }) => {
           try {
+            await resolveApiKeyRef(api, state);
             await state.ensureInitialized();
             const participantPeer = await state.getParticipantPeer(options.peer);
             // The participant's own view, as honcho_ask reads it.
@@ -573,6 +605,7 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
         .option("-p, --peer <id>", "Channel peer ID or Honcho peer ID to target (default: owner)")
         .action(async (query: string, options: { topK: string; maxDistance: string; peer?: string }) => {
           try {
+            await resolveApiKeyRef(api, state);
             await state.ensureInitialized();
             const participantPeer = await state.getParticipantPeer(options.peer);
             const representation = await participantPeer.representation({
