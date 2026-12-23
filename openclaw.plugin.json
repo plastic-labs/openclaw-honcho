@@ -1,5 +1,8 @@
 {
   "id": "openclaw-honcho",
+  "homepage": "https://honcho.dev",
+  "privacyPolicyUrl": "https://app.honcho.dev/privacy",
+  "termsOfServiceUrl": "https://app.honcho.dev/tos",
   "name": "Honcho Memory",
   "setup": {
     "providers": [
