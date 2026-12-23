@@ -397,6 +397,17 @@ export function agentIdOfSessionKey(sessionKey?: string): string | undefined {
   return /^agent:([^:]+)/.exec(sessionKey ?? "")?.[1]?.toLowerCase();
 }
 
+/** Agent ids in OpenClaw's config: `agents.entries` (keyed) or the older `agents.list`. */
+export function configuredAgentIds(config: unknown, defaultId: string): string[] {
+  const agents = (config as { agents?: { entries?: Record<string, unknown>; list?: Array<{ id?: string }> } } | undefined)?.agents;
+  const ids = [
+    defaultId,
+    ...Object.keys(agents?.entries ?? {}),
+    ...(Array.isArray(agents?.list) ? agents.list.map((agent) => agent?.id ?? "") : []),
+  ];
+  return [...new Set(ids.map((id) => id.toLowerCase().trim()).filter(Boolean))];
+}
+
 /* ── Long messages ────────────────────────────────────────────────────── */
 
 /** Under Honcho's 25,000-character per-message cap, with room for the part prefix. */

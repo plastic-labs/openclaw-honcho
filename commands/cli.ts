@@ -18,6 +18,7 @@ import { HOST, LEGACY_READER, sharedConfigPath } from "../config.js";
 import { createHonchoClient } from "../honcho-client.js";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
+import { configuredAgentIds } from "../helpers.js";
 import type { PluginState } from "../state.js";
 
 /* ── Upload manifest ─────────────────────────────────────────────────── */
@@ -301,7 +302,7 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
               for (const file of OWNER_FILES) {
                 const p = path.join(wsDir, file);
                 if (fs.existsSync(p) && !hasDetected(p, state.cfg.peerName))
-                  detected.push({ filePath: p, peer: "owner", peerId: state.cfg.peerName });
+                  detected.push({ filePath: p, peer: "owner", peerId: state.cfg.peerName, agentId });
               }
               // Agent files, MEMORY.md, and working dirs (memory/, canvas/)
               // are the agent's state — only collected when we know which
@@ -395,14 +396,26 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
               return;
             }
 
+            // An agent whose folder names a workspace or AI peer keeps its files there too.
+            const destinationOf = (entry: Omit<FileEntry, "filePath">) => {
+              const folder = state.agentFolder(entry.agentId ?? defaultAgentId);
+              return {
+                workspaceId: folder?.workspace ?? resolvedWorkspaceId,
+                peerId: entry.peer === "agent" ? folder?.aiPeer ?? entry.peerId : entry.peerId,
+                problem: folder?.problem,
+              };
+            };
+
             console.log(`\nFound ${detected.length} memory file(s):`);
             console.log(`Default agent: ${defaultAgentId} (peer: ${defaultAgentPeerId})`);
             if (normalizedAgents.length > 1) {
               console.log(`Configured agents: ${normalizedAgents.map((agent) => `${agent.id} (peer: agent-${agent.id})`).join(", ")}`);
             }
-            for (const { filePath, peerId } of detected) {
+            for (const entry of detected) {
+              const { filePath } = entry;
+              const { peerId, workspaceId, problem } = destinationOf(entry);
               const size = fs.statSync(filePath).size;
-              console.log(`  ${filePath} (${(size / 1024).toFixed(1)} KB) → ${peerId}`);
+              console.log(`  ${filePath} (${(size / 1024).toFixed(1)} KB) → ${problem ? `skipped: ${problem}` : workspaceId === resolvedWorkspaceId ? peerId : `${peerId} in workspace ${workspaceId}`}`);
             }
             console.log(`\nData destination: ${resolvedBaseUrl}`);
 
@@ -413,34 +426,36 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
               return;
             }
 
-            // Upload files to Honcho
-            const setupHoncho = createHonchoClient({
-              apiKey: resolvedApiKey || undefined,
-              baseUrl: resolvedBaseUrl,
-              workspaceId: resolvedWorkspaceId,
-            });
-
-            const existingMeta = await setupHoncho.getMetadata();
-            await setupHoncho.setMetadata({ ...existingMeta });
-            const ownerPeerSetup = await setupHoncho.peer(state.cfg.peerName, { metadata: {} });
-            const agentPeerSetupMap = new Map<string, Awaited<ReturnType<typeof setupHoncho.peer>>>();
-            for (const agent of normalizedAgents) {
-              const peerId = `agent-${agent.id}`;
-              const peer = await setupHoncho.peer(peerId, { metadata: { agentId: agent.id } });
-              agentPeerSetupMap.set(agent.id, peer);
-            }
-            const migrationSession = await setupHoncho.session("migration-setup", { metadata: {} });
-            await migrationSession.addPeers([ownerPeerSetup, { observeMe: true, observeOthers: false }]);
-            for (const agent of normalizedAgents) {
-              await migrationSession.addPeers([
-                agentPeerSetupMap.get(agent.id)!,
-                { observeMe: true, observeOthers: true },
-              ]);
-            }
-
-            // Cooldown after setup calls — the hosted platform (groudon) enforces
-            // 5 req/sec per tenant; the 6 calls above consume most of that budget.
-            await new Promise((r) => setTimeout(r, 1500));
+            // Upload files to Honcho, each to the workspace its agent's memory lives in.
+            const openDestination = async (workspaceId: string) => {
+              const honcho = createHonchoClient({
+                apiKey: resolvedApiKey || undefined,
+                baseUrl: resolvedBaseUrl,
+                workspaceId,
+              });
+              const existingMeta = await honcho.getMetadata();
+              await honcho.setMetadata({ ...existingMeta });
+              const owner = await honcho.peer(state.cfg.peerName, { metadata: {} });
+              const here = normalizedAgents
+                .map((agent) => ({ id: agent.id, ...destinationOf({ peer: "agent", agentId: agent.id, peerId: `agent-${agent.id}` }) }))
+                .filter((agent) => !agent.problem && agent.workspaceId === workspaceId);
+              const agents = new Map<string, Awaited<ReturnType<typeof honcho.peer>>>();
+              for (const agent of here) {
+                // A peer named by a folder config may be shared, so it isn't marked as this agent's.
+                const own = agent.peerId === `agent-${agent.id}`;
+                agents.set(agent.id, await honcho.peer(agent.peerId, own ? { metadata: { agentId: agent.id } } : undefined));
+              }
+              const session = await honcho.session("migration-setup", { metadata: {} });
+              await session.addPeers([owner, { observeMe: true, observeOthers: false }]);
+              for (const peer of agents.values()) {
+                await session.addPeers([peer, { observeMe: true, observeOthers: true }]);
+              }
+              // Cooldown after setup calls — the hosted platform (groudon) enforces
+              // 5 req/sec per tenant; the calls above consume most of that budget.
+              await new Promise((r) => setTimeout(r, 1500));
+              return { owner, agents, session };
+            };
+            const destinations = new Map<string, Awaited<ReturnType<typeof openDestination>>>();
 
             const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5MB safety cap
             const UPLOAD_DELAY_MS = 400; // stay under 5 req/sec platform limit
@@ -455,6 +470,12 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
             for (let i = 0; i < detected.length; i++) {
               const { filePath, peer, agentId } = detected[i];
               const progress = `[${i + 1}/${total}]`;
+              const { workspaceId, problem } = destinationOf(detected[i]);
+              if (problem) {
+                console.log(`  ${progress} ! Skipping (${problem}): ${filePath}`);
+                skipped.push(filePath);
+                continue;
+              }
 
               const stat = await fs.promises.stat(filePath).catch(() => null);
               if (!stat?.isFile()) continue;
@@ -472,33 +493,32 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
                 continue;
               }
 
-              const targetPeer = peer === "owner"
-                ? ownerPeerSetup
-                : agentPeerSetupMap.get(agentId ?? defaultAgentId);
-              if (!targetPeer) {
-                console.log(`  ${progress} ✗ Failed: ${filePath}`);
-                failed.push({ filePath, error: `Missing Honcho peer for agent ${agentId ?? defaultAgentId}` });
-                continue;
-              }
               try {
                 const content = await fs.promises.readFile(filePath);
                 const hash = contentHash(content);
 
                 // Skip files already uploaded with identical content to the same destination
                 const prev = manifest[filePath];
-                if (prev && prev.sha256 === hash && prev.baseUrl === resolvedBaseUrl && prev.workspaceId === resolvedWorkspaceId) {
+                if (prev && prev.sha256 === hash && prev.baseUrl === resolvedBaseUrl && prev.workspaceId === workspaceId) {
                   console.log(`  ${progress} ~ Unchanged: ${filePath}`);
                   unchangedCount++;
                   continue;
                 }
 
                 await new Promise((r) => setTimeout(r, UPLOAD_DELAY_MS));
-                await migrationSession.uploadFile({ filename, content, content_type }, targetPeer, {});
+                let destination = destinations.get(workspaceId);
+                if (!destination) {
+                  destination = await openDestination(workspaceId);
+                  destinations.set(workspaceId, destination);
+                }
+                const targetPeer = peer === "owner" ? destination.owner : destination.agents.get(agentId ?? defaultAgentId);
+                if (!targetPeer) throw new Error(`Missing Honcho peer for agent ${agentId ?? defaultAgentId}`);
+                await destination.session.uploadFile({ filename, content, content_type }, targetPeer, {});
                 console.log(`  ${progress} ✓ Uploaded: ${filePath}`);
                 uploadCount++;
 
                 // Record success
-                manifest[filePath] = { sha256: hash, uploadedAt: new Date().toISOString(), baseUrl: resolvedBaseUrl, workspaceId: resolvedWorkspaceId };
+                manifest[filePath] = { sha256: hash, uploadedAt: new Date().toISOString(), baseUrl: resolvedBaseUrl, workspaceId };
                 saveManifest(manifest);
               } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
@@ -538,12 +558,23 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
         .action(async () => {
           try {
             await state.ensureInitialized();
-            const defaultPeer = await state.getAgentPeer(state.resolveDefaultAgentId());
+            const defaultId = state.resolveDefaultAgentId();
 
             console.log("Connected to Honcho");
             console.log(`  Workspace: ${state.cfg.workspaceId}`);
-            console.log(`  Default agent: ${state.resolveDefaultAgentId()} → peer "${defaultPeer.id}"`);
+            if (!state.agentFolder(defaultId)?.problem) {
+              const memory = state.forAgent({ agentId: defaultId });
+              await memory.ensureInitialized();
+              const defaultPeer = await memory.getAgentPeer(defaultId);
+              console.log(`  Default agent: ${defaultId} → peer "${defaultPeer.id}"`);
+            }
             console.log(`  Agent peers mapped: ${Object.keys(state.agentPeerMap).join(", ") || "(none)"}`);
+            for (const id of configuredAgentIds(api.config, defaultId)) {
+              const folder = state.agentFolder(id);
+              if (!folder) continue;
+              const uses = `workspace "${folder.workspace ?? state.cfg.workspaceId}"${folder.aiPeer ? `, AI peer "${folder.aiPeer}"` : ""}`;
+              console.log(`  Agent ${id}: ${folder.problem ? `memory paused. ${folder.problem}` : `${uses} (${folder.path})`}`);
+            }
           } catch (error) {
             console.error(`Failed to connect: ${error}`);
           }
@@ -553,10 +584,12 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
         .command("ask <question>")
         .description("Ask Honcho about the user")
         .option("-p, --peer <id>", "Channel peer ID or Honcho peer ID to target (default: owner)")
-        .action(async (question: string, options: { peer?: string }) => {
+        .option("-a, --agent <id>", "Read the workspace this agent's memory lives in (default: the default agent)")
+        .action(async (question: string, options: { peer?: string; agent?: string }) => {
           try {
-            await state.ensureInitialized();
-            const participantPeer = await state.getParticipantPeer(options.peer);
+            const memory = state.forAgent({ agentId: options.agent });
+            await memory.ensureInitialized();
+            const participantPeer = await memory.getParticipantPeer(options.peer);
             // The participant's own view, as honcho_ask reads it.
             const answer = await participantPeer.chat(question);
             console.log(answer ?? "No information available.");
@@ -571,10 +604,12 @@ export function registerCli(api: OpenClawPluginApi, state: PluginState): void {
         .option("-k, --top-k <number>", "Number of results to return", "10")
         .option("-d, --max-distance <number>", "Maximum semantic distance (0-1)", "0.5")
         .option("-p, --peer <id>", "Channel peer ID or Honcho peer ID to target (default: owner)")
-        .action(async (query: string, options: { topK: string; maxDistance: string; peer?: string }) => {
+        .option("-a, --agent <id>", "Read the workspace this agent's memory lives in (default: the default agent)")
+        .action(async (query: string, options: { topK: string; maxDistance: string; peer?: string; agent?: string }) => {
           try {
-            await state.ensureInitialized();
-            const participantPeer = await state.getParticipantPeer(options.peer);
+            const memory = state.forAgent({ agentId: options.agent });
+            await memory.ensureInitialized();
+            const participantPeer = await memory.getParticipantPeer(options.peer);
             const representation = await participantPeer.representation({
               searchQuery: query,
               searchTopK: parseInt(options.topK, 10),

@@ -34,6 +34,7 @@ function createMockState(): { state: PluginState; session: SessionStub } {
   const ownerPeer = { id: "owner", message: vi.fn((text: string) => ({ text })) };
 
   const state = {
+    forAgent() { return this; },
     cfg: {
       noisePatterns: [],
       captureUnattributedMessages: true,
@@ -233,6 +234,7 @@ function recordingState(existingMeta: Record<string, unknown> = {}) {
     }),
   };
   const state = {
+    forAgent() { return this; },
     cfg: { noisePatterns: [], peerName: "owner", workspaceId: "openclaw", baseUrl: "https://api.honcho.dev" },
     honcho: { session: vi.fn(async () => session) },
     turnProvenance: new Map(),

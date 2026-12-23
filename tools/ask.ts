@@ -66,9 +66,10 @@ export function registerAskTool(api: OpenClawPluginApi, state: PluginState): voi
         };
         const scope = parseScope((params as { scope?: unknown }).scope);
 
-        await state.ensureInitialized();
-        const sessionKey = state.sessionName(toolSessionContext(toolCtx));
-        const participantPeer = await state.resolveToolParticipantPeer(toolCtx, sessionKey);
+        const memory = state.forAgent(toolCtx);
+        await memory.ensureInitialized();
+        const sessionKey = memory.sessionName(toolSessionContext(toolCtx));
+        const participantPeer = await memory.resolveToolParticipantPeer(toolCtx, sessionKey);
 
         const reasoningLevel = depth === "thorough" ? "high" : "low";
         // The participant's own view of themselves, not the agent's view of them.

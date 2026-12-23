@@ -68,7 +68,8 @@ export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginS
           limit?: number;
         };
 
-        await state.ensureInitialized();
+        const memory = state.forAgent(toolCtx);
+        await memory.ensureInitialized();
 
         // Build filters from remaining parameters (metadata, date range)
         const filters: Record<string, unknown> = {};
@@ -91,16 +92,16 @@ export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginS
         // Route to the appropriate search method based on `from`
         let messages: Message[];
         if (from === "user") {
-          const participantPeer = await state.resolveToolParticipantPeer(
+          const participantPeer = await memory.resolveToolParticipantPeer(
             toolCtx,
-            state.sessionName(toolSessionContext(toolCtx)),
+            memory.sessionName(toolSessionContext(toolCtx)),
           );
           messages = await participantPeer.search(query, searchOpts);
         } else if (from === "agent") {
-          const agentPeer = await state.getAgentPeer(toolCtx.agentId);
+          const agentPeer = await memory.getAgentPeer(toolCtx.agentId);
           messages = await agentPeer.search(query, searchOpts);
         } else {
-          messages = await state.honcho.search(query, searchOpts);
+          messages = await memory.honcho.search(query, searchOpts);
         }
 
         if (!messages.length) {
@@ -116,7 +117,7 @@ export function registerMessageSearchTool(api: OpenClawPluginApi, state: PluginS
         }
 
         const results = messages.map((msg) => {
-          const speaker = state.isParticipantPeerId(msg.peerId) ? "User" : "Agent";
+          const speaker = memory.isParticipantPeerId(msg.peerId) ? "User" : "Agent";
           return {
             id: msg.id,
             content: msg.content,

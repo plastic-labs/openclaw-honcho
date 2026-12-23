@@ -26,10 +26,11 @@ export function registerContextTool(api: OpenClawPluginApi, state: PluginState):
       async execute(_toolCallId, params) {
         const { detail = "card" } = params as { detail?: "card" | "full" };
 
-        await state.ensureInitialized();
-        const participantPeer = await state.resolveToolParticipantPeer(
+        const memory = state.forAgent(toolCtx);
+        await memory.ensureInitialized();
+        const participantPeer = await memory.resolveToolParticipantPeer(
           toolCtx,
-          state.sessionName(toolSessionContext(toolCtx)),
+          memory.sessionName(toolSessionContext(toolCtx)),
         );
 
         if (detail === "card") {

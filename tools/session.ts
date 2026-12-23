@@ -52,12 +52,13 @@ export function registerSessionTool(api: OpenClawPluginApi, state: PluginState):
           messageLimit?: number;
         };
 
-        await state.ensureInitialized();
-        const sessionKey = state.sessionName(toolSessionContext(toolCtx));
-        const participantPeer = await state.resolveToolParticipantPeer(toolCtx, sessionKey);
+        const memory = state.forAgent(toolCtx);
+        await memory.ensureInitialized();
+        const sessionKey = memory.sessionName(toolSessionContext(toolCtx));
+        const participantPeer = await memory.resolveToolParticipantPeer(toolCtx, sessionKey);
 
         try {
-          const session = await state.honcho.session(sessionKey);
+          const session = await memory.honcho.session(sessionKey);
 
           const context = await session.context({
             summary: includeSummary,
@@ -93,7 +94,7 @@ export function registerSessionTool(api: OpenClawPluginApi, state: PluginState):
 
           const messages = includeMessages
             ? context.messages.map((msg) => ({
-                speaker: state.isParticipantPeerId(msg.peerId) ? "User" : "OpenClaw",
+                speaker: memory.isParticipantPeerId(msg.peerId) ? "User" : "OpenClaw",
                 createdAt: msg.createdAt ?? null,
                 content: cleanMessageContent(msg.content as string),
               }))

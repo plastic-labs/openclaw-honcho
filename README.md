@@ -99,6 +99,28 @@ Browser sign-in stores this plugin's own OAuth grant in `hosts.openclaw.oauth`; 
 
 On its first start, 1.8.0 writes `hosts.openclaw` with the peer 1.7.0 used (`owner`), and touches nothing else in the file: not the top level, not other integrations' blocks. The honcho CLI's top-level `apiKey` and sign-in are never read. If they're the only credential in the file, startup logs that OpenClaw has no key of its own and to run `openclaw honcho setup`.
 
+### One Honcho workspace per agent
+
+All agents share one Honcho workspace by default. To give an agent its own, put a `.honcho/config.json` in that agent's OpenClaw workspace folder (`openclaw agents list` shows it):
+
+```jsonc
+// ~/.openclaw/workspace-sales/.honcho/config.json
+{
+  "workspace": "sales-team",
+  "aiPeer": "sales-bot" // optional; the default is agent-<id>
+}
+```
+
+Restart the gateway, then check it with `openclaw honcho status`. The Claude Code and Codex plugins read the same file, so a folder they share can hold one file, with a `hosts.openclaw` block for anything specific to OpenClaw.
+
+- The file wins over the plugin config, the environment and `~/.honcho/config.json`. The nearest file at or above the folder applies, up to but not including your home folder, so agents that share a folder share its settings.
+- Only `workspace` and `aiPeer` are read. An agent can usually edit its own folder, so a server, a key or your peer name is ignored there, with a warning.
+- Files are read when the gateway starts. A later edit waits for a restart.
+- If the file is broken, that agent's memory is paused and the log says why. Nothing goes to the shared workspace instead.
+- Messages already saved stay in the old workspace.
+
+This keeps agents' memories apart; it is not a security boundary. An agent that can edit its folder can pick another workspace for the next restart, and every workspace uses the same Honcho key.
+
 ### Removed in 1.8.0
 
 `timeoutMs`, `ownerObserveOthers`, `crossSessionSearch`, `enableMemoryCompatibilityTools`, `captureSystemRuns` and `recall` are ignored. An existing config that sets them still loads; the gateway logs a line for each with the command that removes it. `HONCHO_WORKSPACE_ID` is copied once into `hosts.openclaw.workspace` on the first start of 1.8.0 (when nothing else sets a workspace) and is not read after that; use `HONCHO_WORKSPACE`. `HONCHO_TIMEOUT_MS` is no longer read.
@@ -226,13 +248,13 @@ The plugin provides 5 tools — 3 data retrieval (cheap, no LLM) and 2 interacti
 ```bash
 openclaw honcho setup [--reconfigure]           # Sign in (or set an API key) and migrate legacy files
 openclaw honcho status                          # Show current installation and setup state
-openclaw honcho ask <question>                  # Query Honcho about the user
-openclaw honcho search <query> [-k N] [-d D]    # Semantic search over memory (topK, maxDistance)
+openclaw honcho ask <question> [-a agent]       # Query Honcho about the user
+openclaw honcho search <query> [-k N] [-d D] [-a agent]  # Semantic search over memory (topK, maxDistance)
 ```
 
 ## Keeping tenants apart
 
-If one agent serves several clients, accounts or teams whose memory must not mix, **give them separate workspaces** — `workspaceId` is per plugin entry. (The `recall` boundary settings were removed in 1.8.0.)
+If one agent serves several clients, accounts or teams whose memory must not mix, **give them separate workspaces** — `workspaceId` is per plugin entry. Agents can each have their own: see [One Honcho workspace per agent](#one-honcho-workspace-per-agent). (The `recall` boundary settings were removed in 1.8.0.)
 
 ## Local File Search (QMD Integration)
 

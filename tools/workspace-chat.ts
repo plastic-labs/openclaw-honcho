@@ -5,7 +5,7 @@ import type { PluginState } from "../state.js";
 
 export function registerWorkspaceChatTool(api: OpenClawPluginApi, state: PluginState): void {
   api.registerTool(
-    () => ({
+    (toolCtx) => ({
       name: "honcho_workspace_chat",
       label: "Ask Honcho Workspace",
       description:
@@ -31,8 +31,9 @@ export function registerWorkspaceChatTool(api: OpenClawPluginApi, state: PluginS
           depth?: "quick" | "thorough";
         };
 
-        await state.ensureInitialized();
-        const answer = await state.honcho.chat(query, {
+        const memory = state.forAgent(toolCtx);
+        await memory.ensureInitialized();
+        const answer = await memory.honcho.chat(query, {
           reasoningLevel: depth === "thorough" ? "high" : "low",
         });
 
