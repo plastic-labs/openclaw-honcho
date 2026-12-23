@@ -71,6 +71,8 @@ export type HonchoConfig = {
   apiKey?: string;
   /** Where the token came from; `oauth` tokens are refreshed before use. */
   credentialSource?: "pluginConfig" | CredentialSource;
+  /** The plugin config's apiKey is a SecretRef that did not resolve. No other credential replaces it. */
+  apiKeyUnresolved: boolean;
   workspaceId: string;
   baseUrl: string;
   peerName: string;
@@ -156,10 +158,12 @@ export function parseHonchoConfig(value: unknown, env: Env = process.env): Honch
   let apiKey: string | undefined;
   let credentialSource: HonchoConfig["credentialSource"];
   const configuredKey = nonEmpty(cfg.apiKey);
+  // OpenClaw hands over the key a SecretRef points to, or the ref itself when it has none.
+  const apiKeyUnresolved = isRecord(cfg.apiKey);
   if (configuredKey) {
     apiKey = resolveEnvVars(configuredKey);
     credentialSource = "pluginConfig";
-  } else {
+  } else if (!apiKeyUnresolved) {
     // HONCHO_API_KEY, else this plugin's grant (cloud only), else hosts.openclaw.apiKey.
     const cred = pickCredential(file, { host: HOST, baseUrl, env, legacy: LEGACY_READER });
     if (cred) {
@@ -182,6 +186,7 @@ export function parseHonchoConfig(value: unknown, env: Env = process.env): Honch
   return {
     apiKey,
     credentialSource,
+    apiKeyUnresolved,
     workspaceId,
     baseUrl: baseUrl || DEFAULT_BASE_URL,
     // The legacy reader keeps 1.7.0 installs (and new ones) on `owner`.
@@ -191,7 +196,7 @@ export function parseHonchoConfig(value: unknown, env: Env = process.env): Honch
     enableWorkspaceChat: cfg.enableWorkspaceChat === true,
     deprecations,
     envTransfers,
-    cliSignInOnly: !apiKey && hasCliSignIn(file),
+    cliSignInOnly: !apiKey && !apiKeyUnresolved && hasCliSignIn(file),
   };
 }
 
@@ -212,6 +217,10 @@ export function hasCliSignIn(file: Record<string, unknown>): boolean {
 /** What startup logs when only the honcho CLI is signed in. */
 export const CLI_SIGN_IN_NOTICE =
   "OpenClaw has no Honcho key of its own (the honcho CLI's sign-in in ~/.honcho/config.json isn't shared). Run `openclaw honcho setup` to sign in.";
+
+/** Why Honcho is off while `apiKeyUnresolved` is set. */
+export const UNRESOLVED_KEY_NOTICE =
+  "plugins.entries.openclaw-honcho.config.apiKey is a SecretRef (or ${VAR}) that did not resolve, so nothing is sent to Honcho. Fix the secret, then restart the gateway.";
 
 export const honchoConfigSchema = {
   parse(value: unknown): HonchoConfig {

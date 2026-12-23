@@ -11,7 +11,7 @@ import { ensureFreshCredential, migrateHost, saveHost } from "@honcho-ai/harness
 import { createHonchoClient, setClientApiKey } from "./honcho-client.js";
 // @ts-ignore - resolved by openclaw runtime
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
-import { CLI_SIGN_IN_NOTICE, HOST, LEGACY_READER, honchoConfigSchema, sharedConfigPath, type HonchoConfig } from "./config.js";
+import { CLI_SIGN_IN_NOTICE, HOST, LEGACY_READER, UNRESOLVED_KEY_NOTICE, honchoConfigSchema, sharedConfigPath, type HonchoConfig } from "./config.js";
 import { SessionAliases, honchoSessionName, type SessionNameContext } from "./session-name.js";
 import {
   PeersPersister,
@@ -103,7 +103,7 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
   if (!loggedStartupNotes) {
     loggedStartupNotes = true;
     for (const note of cfg.deprecations) api.logger.warn(`[honcho] ${note}`);
-    if (!cfg.apiKey && !selfHosted) {
+    if (!cfg.apiKey && !cfg.apiKeyUnresolved && !selfHosted) {
       api.logger.warn(
         cfg.cliSignInOnly
           ? `openclaw-honcho: ${CLI_SIGN_IN_NOTICE}`
@@ -209,6 +209,7 @@ export function createPluginState(api: OpenClawPluginApi): PluginState {
   }
 
   async function ensureInitialized(): Promise<void> {
+    if (cfg.apiKeyUnresolved) throw new Error(UNRESOLVED_KEY_NOTICE);
     await refreshCredential();
     if (state.initialized) return;
     if (initPromise) return initPromise;

@@ -78,7 +78,7 @@ Run `openclaw honcho setup` to configure interactively, or set values directly i
 
 | Key                    | Type       | Default                    | Description                               |
 | ---------------------- | ---------- | -------------------------- | ----------------------------------------- |
-| `apiKey`               | `string`   | —                          | Honcho API key. Leave it unset after signing in with `openclaw honcho setup`; see [Sign-in and the shared config file](#sign-in-and-the-shared-config-file). |
+| `apiKey`               | `string` or SecretRef | —               | Honcho API key, or a [SecretRef](#keep-the-api-key-out-of-the-config-file) to one. Leave it unset after signing in with `openclaw honcho setup`; see [Sign-in and the shared config file](#sign-in-and-the-shared-config-file). |
 | `workspaceId`          | `string`   | `"openclaw"`               | Honcho workspace ID. |
 | `baseUrl`              | `string`   | `"https://api.honcho.dev"` | API endpoint, for self-hosted Honcho. |
 | `peerName`             | `string`   | `"owner"`                  | Honcho peer id for the owner (CLI runs, migration, unknown senders under the `owner` policy). Set it to your user peer in another integration, in the same workspace, to share one representation. |
@@ -98,6 +98,27 @@ Each setting is resolved in this order, highest first:
 Browser sign-in stores this plugin's own OAuth grant in `hosts.openclaw.oauth`; the gateway refreshes it before it expires. Sign-in is for Honcho cloud only; self-hosted Honcho uses an API key, or none.
 
 On its first start, 1.8.0 writes `hosts.openclaw` with the peer 1.7.0 used (`owner`), and touches nothing else in the file: not the top level, not other integrations' blocks. The honcho CLI's top-level `apiKey` and sign-in are never read. If they're the only credential in the file, startup logs that OpenClaw has no key of its own and to run `openclaw honcho setup`.
+
+### Keep the API key out of the config file
+
+`apiKey` can be an OpenClaw [SecretRef](https://docs.openclaw.ai/gateway/secrets), so the key stays in an environment variable, a file, a command's output or OpenClaw's secret store:
+
+```json
+{
+  "secrets": { "providers": { "default": { "source": "env" } } },
+  "plugins": {
+    "entries": {
+      "openclaw-honcho": {
+        "config": {
+          "apiKey": { "source": "env", "provider": "default", "id": "MY_HONCHO_KEY" }
+        }
+      }
+    }
+  }
+}
+```
+
+If the ref doesn't resolve, nothing is sent to Honcho: the plugin doesn't fall back to `HONCHO_API_KEY` or a sign-in, which could belong to another account. Older OpenClaw versions (2026.7.1, for example) refuse to start the gateway instead, also when a `${VAR}` in `apiKey` isn't set. After changing the secret, restart the gateway; `openclaw secrets reload` doesn't reach a running plugin.
 
 ### Removed in 1.8.0
 
